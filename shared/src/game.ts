@@ -1,0 +1,1021 @@
+import {
+  ARENAS, MAX_TEAM_SIZE, PHYS, POWER_TYPES, RULES, SIDE_NORMAL, TEAM_SIDES, TICK_MS,
+  DEFAULT_RULES, TARGET_MAX, TARGET_MIN, quadrant, quadrantSides, sideOwner, sideLimits, wallDist,
+  type ArenaDef, type Limits, type MatchRules, type Mode, type PowerType, type Side,
+} from './constants.ts';
+
+export type Phase = 'idle' | 'countdown' | 'playing' | 'goal' | 'roundOver' | 'matchOver' | 'paused';
+
+export interface Input {
+  x: number; // -1..1
+  y: number; // -1..1
+  boost: boolean;
+}
+
+export interface SimPlayer {
+  id: string;
+  name: string;
+  isBot: boolean;
+  team: number;
+  side: Side;
+  num: number;
+  role: 'keeper' | 'attacker';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  boost: number;
+  frozenMs: number;
+  goals: number;
+  assists: number;
+  saves: number;
+  ownGoals: number;
+  input: Input;
+}
+
+export interface SimBall {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  lastTouch: string | null;
+  /** Player who touched it before lastTouch (for assists). */
+  prevTouch: string | null;
+  /** Ticks before another save can be credited on this ball. */
+  saveCd: number;
+  /** Ticks during which robots can't touch the ball (after a stall drop). */
+  ghost: number;
+}
+
+export type GameEvent =
+  | { k: 'kick'; x: number; y: number; team: number }
+  | { k: 'wall' }
+  | { k: 'bumper'; x: number; y: number; side: Side }
+  | { k: 'goal'; side: Side; team: number; scorer: string | null; assist: string | null; own: boolean; hp: number }
+  | { k: 'power'; type: PowerType; x: number; y: number; team: number; owner: string | null }
+  | { k: 'round'; round: number; winner: number }
+  | { k: 'match'; winner: number }
+  | { k: 'countdown'; ms: number }
+  | { k: 'go' }
+  | { k: 'overtime' }
+  | { k: 'extraBall' }
+  | { k: 'pause' }
+  | { k: 'resume' };
+
+export interface RosterEntry {
+  id: string;
+  name: string;
+  isBot: boolean;
+  /** FFA: slot 0..3 (= side). Team: 0 or 1. */
+  team: number;
+}
+
+const SQRT2 = Math.SQRT2;
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const perpOf = (s: Side) => ({ x: -SIDE_NORMAL[s].y, y: SIDE_NORMAL[s].x });
+const SIDES: Side[] = [0, 1, 2, 3];
+/** 2 seconds at 60 ticks/s. */
+const STALL_TICKS = 120;
+/** 1-vs-all: how far past the centre line (towards the far goal) a bot may go. */
+const FFA_REACH = 10;
+
+export const EMPTY_INPUT: Input = { x: 0, y: 0, boost: false };
+
+export function sanitizeInput(raw: unknown): Input {
+  const r = (raw ?? {}) as Partial<Input>;
+  let x = clamp(Number(r.x) || 0, -1, 1);
+  let y = clamp(Number(r.y) || 0, -1, 1);
+  const m = Math.hypot(x, y);
+  if (m > 1) {
+    x /= m;
+    y /= m;
+  }
+  return { x, y, boost: !!r.boost };
+}
+
+/**
+ * Keep a robot inside the pitch (never inside goal pockets).
+ * Shared by the server simulation and client-side prediction.
+ */
+export function clampToArena(a: ArenaDef, p: { x: number; y: number; r: number }, lim?: Limits) {
+  // lim (from sideLimits) pulls dead 1-vs-all walls in; sides: 0 bottom, 1 left, 2 top, 3 right.
+  const s = lim?.side;
+  p.x = clamp(p.x, a.CX - (s?.[1] ?? a.HX) + p.r, a.CX + (s?.[3] ?? a.HX) - p.r);
+  p.y = clamp(p.y, a.CY - (s?.[2] ?? a.HY) + p.r, a.CY + (s?.[0] ?? a.HY) - p.r);
+  let rx = p.x - a.CX;
+  let ry = p.y - a.CY;
+  const diag = lim?.diag[quadrant(rx, ry)] ?? a.DIAG;
+  const excess = Math.abs(rx) + Math.abs(ry) - (diag - p.r * SQRT2);
+  if (excess > 0) {
+    rx -= Math.sign(rx) * excess / 2;
+    ry -= Math.sign(ry) * excess / 2;
+    p.x = a.CX + rx;
+    p.y = a.CY + ry;
+  }
+}
+
+/** Velocity a human robot gets from its input. Mutates boost. Shared with prediction. */
+export function applyHumanInput(p: { vx: number; vy: number; boost: number; input: Input }) {
+  const { x, y, boost } = p.input;
+  const moving = x !== 0 || y !== 0;
+  const boosting = boost && p.boost > 5;
+  const speed = PHYS.PLAYER_SPEED * (boosting ? PHYS.BOOST_MULT : 1);
+  if (boosting && moving) p.boost = Math.max(0, p.boost - PHYS.BOOST_DRAIN);
+  else p.boost = Math.min(100, p.boost + PHYS.BOOST_REGEN);
+  p.vx = x * speed;
+  p.vy = y * speed;
+}
+
+/** Push circle `a` fully out of circle `b` (b stays put). Returns true if they touched. */
+export function pushOut(a: { x: number; y: number; r: number }, b: { x: number; y: number; r: number }) {
+  const dx = a.x - b.x, dy = a.y - b.y;
+  const d = Math.hypot(dx, dy);
+  const min = a.r + b.r;
+  if (d >= min) return false;
+  if (d < 0.001) {
+    a.x += min;
+    return true;
+  }
+  a.x = b.x + (dx / d) * min;
+  a.y = b.y + (dy / d) * min;
+  return true;
+}
+
+/** Team Up formation: (along, lateral) for attackers, by attacker count. along > 0 = own half. */
+const FORMATION: Record<number, [number, number][]> = {
+  0: [],
+  1: [[170, 0]],
+  2: [[185, -95], [185, 95]],
+  3: [[200, -125], [200, 125], [90, 0]],
+  4: [[215, -135], [215, 135], [95, -65], [95, 65]],
+};
+
+export class Game {
+  mode: Mode = 'ffa';
+  rules: MatchRules = { ...DEFAULT_RULES };
+  A: ArenaDef = ARENAS.ffa;
+  phase: Phase = 'idle';
+  phaseMs = 0;
+  round = 1;
+  roundMs = 0;
+  eventMs: number = RULES.EVENT_INTERVAL_MS;
+  power: PowerType | null = null;
+  powerMs = 0;
+  powerTeam = -1;
+  teamHp: number[] = [];
+  maxHp = 0;
+  teamWins: number[] = [];
+  bumperFlash = [0, 0, 0, 0];
+  /** Current wall distance per side (dead 1-vs-all goals pulled in), from sideLimits. */
+  lim: Limits = { side: [0, 0, 0, 0], diag: [0, 0, 0, 0] };
+  players: SimPlayer[] = [];
+  balls: SimBall[] = [];
+  matchWinner = -1;
+  /** Time ran out with a tie on lives: next goal that breaks the tie wins. */
+  suddenDeath = false;
+  private suddenDeathMs = 0;
+  /** Phase to return to when the pause ends. */
+  private pausedFrom: Phase | null = null;
+  /** Anti-stall bookkeeping per ball. */
+  private stall = new WeakMap<SimBall, { x: number; y: number; ticks: number; contact: number }>();
+  /** Shuffle bag so every power-up shows up equally often. */
+  private powerBag: PowerType[] = [];
+  private lastPower: PowerType | null = null;
+  private events: GameEvent[] = [];
+
+  /** Match length in ms for time matches, 0 for goal matches. */
+  get timeLimitMs() {
+    return this.rules.winBy === 'time' ? this.rules.target * 60_000 : 0;
+  }
+
+  /** Rename a player (a human reconnecting from a new tab gets a new session id). */
+  renameId(oldId: string, newId: string) {
+    const p = this.player(oldId);
+    if (p) p.id = newId;
+    for (const b of this.balls) if (b.lastTouch === oldId) b.lastTouch = newId;
+  }
+
+  get teamCount() {
+    return this.mode === 'ffa' ? 4 : 2;
+  }
+
+  drain(): GameEvent[] {
+    const e = this.events;
+    this.events = [];
+    return e;
+  }
+
+  isAlive(p: SimPlayer) {
+    return (this.teamHp[p.team] ?? 0) > 0;
+  }
+
+  hasGoal(side: Side) {
+    return this.A.goals.includes(side);
+  }
+
+  goalOpen(side: Side) {
+    return this.hasGoal(side) && (this.teamHp[sideOwner(this.mode, side)] ?? 0) > 0;
+  }
+
+  player(id: string) {
+    return this.players.find(p => p.id === id);
+  }
+
+  setInput(id: string, input: Input) {
+    const p = this.player(id);
+    if (p) p.input = input;
+  }
+
+  setBot(id: string, isBot: boolean, name?: string) {
+    const p = this.player(id);
+    if (!p) return;
+    p.isBot = isBot;
+    p.input = { ...EMPTY_INPUT };
+    if (name) p.name = name;
+  }
+
+  pause(): boolean {
+    if (this.phase === 'idle' || this.phase === 'paused' || this.phase === 'matchOver') return false;
+    this.pausedFrom = this.phase;
+    this.phase = 'paused';
+    this.events.push({ k: 'pause' });
+    return true;
+  }
+
+  /** Resume; live play restarts with a short countdown so nobody is caught off guard. */
+  resume(): boolean {
+    if (this.phase !== 'paused' || !this.pausedFrom) return false;
+    const from = this.pausedFrom;
+    this.pausedFrom = null;
+    this.events.push({ k: 'resume' });
+    if (from === 'playing' || from === 'countdown') {
+      this.phase = 'countdown';
+      this.phaseMs = RULES.COUNTDOWN_MS;
+      this.events.push({ k: 'countdown', ms: this.phaseMs });
+    } else {
+      this.phase = from;
+    }
+    return true;
+  }
+
+  /** Start a new match. Caller fills bots so FFA has 4 entries and teams are balanced. */
+  start(mode: Mode, roster: RosterEntry[], rules: MatchRules = DEFAULT_RULES) {
+    this.mode = mode;
+    this.rules = {
+      winBy: rules.winBy === 'time' ? 'time' : 'goals',
+      target: Math.max(TARGET_MIN, Math.min(TARGET_MAX, Math.round(rules.target) || DEFAULT_RULES.target)),
+    };
+    this.A = ARENAS[mode];
+    // Team Up: a bot keeps goal when the team has one, so humans get to play out.
+    const keeper = new Map<number, string>();
+    if (mode === 'team') {
+      for (const t of [0, 1]) {
+        const members = roster.filter(e => e.team === t);
+        const k = members.find(e => e.isBot) ?? members[0];
+        if (k) keeper.set(t, k.id);
+      }
+    }
+    const perTeam = new Map<number, number>();
+    this.players = roster.map(e => {
+      const k = perTeam.get(e.team) ?? 0;
+      perTeam.set(e.team, k + 1);
+      const side: Side = mode === 'ffa' ? (e.team as Side) : TEAM_SIDES[e.team as 0 | 1];
+      return {
+        id: e.id,
+        name: e.name,
+        isBot: e.isBot,
+        team: e.team,
+        side,
+        num: k + 1,
+        role: mode === 'ffa' || keeper.get(e.team) === e.id ? 'keeper' : 'attacker',
+        x: this.A.CX,
+        y: this.A.CY,
+        vx: 0,
+        vy: 0,
+        r: mode === 'team' && roster.length > 6 ? PHYS.ROBOT_R_CROWD : PHYS.ROBOT_R,
+        boost: 100,
+        frozenMs: 0,
+        goals: 0,
+        assists: 0,
+        saves: 0,
+        ownGoals: 0,
+        input: { ...EMPTY_INPUT },
+      };
+    });
+    this.teamWins = new Array(this.teamCount).fill(0);
+    this.round = 1;
+    this.matchWinner = -1;
+    this.startRound();
+  }
+
+  stop() {
+    this.phase = 'idle';
+    this.pausedFrom = null;
+    this.players = [];
+    this.balls = [];
+    this.clearPower();
+  }
+
+  private startRound() {
+    this.maxHp = this.rules.winBy === 'goals' ? this.rules.target : RULES.TIME_HP;
+    // Seats nobody plays (FFA without enough bots) start closed: their goal is a bumper.
+    this.teamHp = [...Array(this.teamCount).keys()].map(t => (this.players.some(p => p.team === t) ? this.maxHp : 0));
+    this.roundMs = 0;
+    this.suddenDeath = false;
+    this.players.forEach(p => (p.boost = 100));
+    this.kickoff(RULES.COUNTDOWN_MS);
+  }
+
+  private chasers = new WeakMap<SimBall, Map<number, SimPlayer>>();
+
+  private kickoff(countdownMs: number) {
+    const A = this.A;
+    this.lim = sideLimits(A, this.mode, this.teamHp);
+    this.clearPower();
+    this.eventMs = RULES.EVENT_INTERVAL_MS;
+    // Team Up kicks off along the pitch (towards a goal); FFA in any direction.
+    const ang = this.mode === 'team'
+      ? (Math.random() < 0.5 ? 0 : Math.PI) + (Math.random() - 0.5) * 0.9
+      : Math.random() * Math.PI * 2;
+    this.balls = [this.newBall(A.CX, A.CY, ang, PHYS.BALL_START_SPEED)];
+
+    const bySide = new Map<Side, SimPlayer[]>();
+    for (const p of this.players) {
+      p.vx = p.vy = 0;
+      p.frozenMs = 0;
+      const list = bySide.get(p.side) ?? [];
+      list.push(p);
+      bySide.set(p.side, list);
+    }
+    for (const [side, list] of bySide) {
+      const n = SIDE_NORMAL[side];
+      const perp = perpOf(side);
+      const attackers = list.filter(p => p.role === 'attacker');
+      list.forEach((p, k) => {
+        let along: number, lat: number;
+        if (this.mode === 'ffa') {
+          along = 190;
+          lat = (k - (list.length - 1) / 2) * 54;
+        } else if (p.role === 'keeper') {
+          along = A.HX - 45;
+          lat = 0;
+        } else {
+          const spot = FORMATION[attackers.length]?.[attackers.indexOf(p)] ?? [120, 0];
+          [along, lat] = spot;
+        }
+        p.x = A.CX + n.x * along + perp.x * lat;
+        p.y = A.CY + n.y * along + perp.y * lat;
+        clampToArena(A, p, this.lim);
+      });
+    }
+    this.phase = 'countdown';
+    this.phaseMs = countdownMs;
+    this.events.push({ k: 'countdown', ms: countdownMs });
+  }
+
+  private newBall(x: number, y: number, angle: number, speed: number): SimBall {
+    return { x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, r: PHYS.BALL_R, lastTouch: null, prevTouch: null, saveCd: 0, ghost: 0 };
+  }
+
+  step() {
+    const dt = TICK_MS;
+    for (let s = 0; s < 4; s++) if (this.bumperFlash[s] > 0) this.bumperFlash[s] = Math.max(0, this.bumperFlash[s] - dt);
+
+    switch (this.phase) {
+      case 'countdown':
+        this.phaseMs -= dt;
+        if (this.phaseMs <= 0) {
+          this.phase = 'playing';
+          this.events.push({ k: 'go' });
+        }
+        break;
+      case 'playing':
+        this.simulate(dt);
+        break;
+      case 'goal':
+        this.phaseMs -= dt;
+        if (this.phaseMs <= 0) this.afterGoal();
+        break;
+      case 'roundOver':
+        this.phaseMs -= dt;
+        if (this.phaseMs <= 0) {
+          this.round++;
+          this.startRound();
+        }
+        break;
+      case 'matchOver':
+        this.phaseMs -= dt;
+        if (this.phaseMs <= 0) this.phase = 'idle';
+        break;
+    }
+  }
+
+  // ───────────────────────── simulation ─────────────────────────
+
+  private simulate(dt: number) {
+    const A = this.A;
+    this.roundMs += dt;
+
+    if (this.suddenDeath) {
+      // No power-ups in sudden death; extra balls keep the pressure on until someone scores.
+      this.suddenDeathMs += dt;
+      const want = Math.min(RULES.SUDDEN_DEATH_MAX_BALLS, 1 + Math.floor(this.suddenDeathMs / RULES.SUDDEN_DEATH_BALL_MS));
+      if (this.balls.length < want) {
+        const A = this.A;
+        this.balls.push(this.newBall(A.CX, A.CY, Math.random() * Math.PI * 2, PHYS.BALL_START_SPEED + 1));
+        this.events.push({ k: 'extraBall' });
+      }
+    } else if (this.power) {
+      this.powerMs -= dt;
+      if (this.powerMs <= 0) {
+        this.clearPower();
+        this.eventMs = RULES.EVENT_INTERVAL_MS;
+      }
+    } else {
+      this.eventMs -= dt;
+      if (this.eventMs <= 0) this.triggerPower();
+    }
+
+    const limit = this.timeLimitMs;
+    if (limit && !this.suddenDeath && this.roundMs >= limit) {
+      const lead = this.leader();
+      if (lead >= 0) {
+        this.endRound(lead);
+        return;
+      }
+      // Tie when time runs out: sudden death with no time limit. There are no draws.
+      this.clearPower();
+      this.suddenDeath = true;
+      this.suddenDeathMs = 0;
+      this.events.push({ k: 'overtime' });
+    }
+
+    const alive = this.players.filter(p => this.isAlive(p));
+
+    for (const p of alive) {
+      if (p.frozenMs > 0) p.frozenMs = Math.max(0, p.frozenMs - dt);
+      if (p.frozenMs > 0) {
+        p.vx = p.vy = 0;
+        continue;
+      }
+      if (p.isBot) this.botThink(p);
+      else applyHumanInput(p);
+    }
+
+    for (const p of alive) {
+      p.x += p.vx;
+      p.y += p.vy;
+      clampToArena(A, p, this.lim);
+    }
+
+    // Robot–robot separation. Two passes so a robot squeezed between others can't slip through.
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < alive.length; i++) {
+        for (let j = i + 1; j < alive.length; j++) {
+          const a = alive[i], b = alive[j];
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const d = Math.hypot(dx, dy);
+          const min = a.r + b.r;
+          if (d < min) {
+            const nx = d > 0.001 ? dx / d : 1, ny = d > 0.001 ? dy / d : 0;
+            // A frozen robot is an immovable block.
+            const wa = a.frozenMs > 0 ? 0 : b.frozenMs > 0 ? 1 : 0.5;
+            const push = min - d;
+            a.x -= nx * push * wa; a.y -= ny * push * wa;
+            b.x += nx * push * (1 - wa); b.y += ny * push * (1 - wa);
+            clampToArena(A, a, this.lim);
+            clampToArena(A, b, this.lim);
+          }
+        }
+      }
+    }
+
+    const hyper = this.power === 'HYPER';
+    const touching = new Set<SimBall>();
+    for (const p of alive) {
+      for (const b of this.balls) {
+        const dx = b.x - p.x, dy = b.y - p.y;
+        const d = Math.hypot(dx, dy);
+        const ang = Math.atan2(dy, dx);
+        if (b.ghost > 0) continue;
+        if (d < b.r + p.r) {
+          touching.add(b);
+          const powerHit = Math.hypot(p.vx, p.vy) > PHYS.PLAYER_SPEED * 1.1;
+          const force = hyper ? PHYS.KICK_HYPER : powerHit ? PHYS.KICK_POWER : PHYS.KICK;
+          if (b.saveCd <= 0 && this.isSave(p, b)) {
+            p.saves++;
+            b.saveCd = 45;
+          }
+          b.vx = Math.cos(ang) * force + p.vx * 0.4;
+          b.vy = Math.sin(ang) * force + p.vy * 0.4;
+          if (b.lastTouch !== p.id) b.prevTouch = b.lastTouch;
+          b.lastTouch = p.id;
+          const overlap = b.r + p.r - d;
+          b.x += Math.cos(ang) * overlap;
+          b.y += Math.sin(ang) * overlap;
+          this.events.push({ k: 'kick', x: b.x, y: b.y, team: p.team });
+        }
+      }
+    }
+
+    for (const b of this.balls) {
+      if (b.saveCd > 0) b.saveCd--;
+      this.unstick(b, touching.has(b));
+    }
+
+    const minSpeed = hyper ? 9.5 : PHYS.BALL_MIN_SPEED;
+    const friction = hyper ? 0.998 : PHYS.BALL_FRICTION;
+    for (const b of this.balls) {
+      // Sub-step fast balls so they can't skip through a robot or wall in one tick.
+      const sp0 = Math.hypot(b.vx, b.vy);
+      const steps = Math.max(1, Math.ceil(sp0 / (b.r * 0.8)));
+      for (let s = 0; s < steps; s++) {
+        b.x += b.vx / steps;
+        b.y += b.vy / steps;
+        if (this.ballWalls(b)) return; // goal scored
+      }
+      b.vx *= friction;
+      b.vy *= friction;
+      const sp = Math.hypot(b.vx, b.vy);
+      if (sp < minSpeed && sp > 0.01) {
+        b.vx *= minSpeed / sp;
+        b.vy *= minSpeed / sp;
+      }
+    }
+  }
+
+  /**
+   * Anti-stall: a ball that stays boxed in (barely moves, or is pressed against robots)
+   * for 2 s gets popped out towards the middle and can't be touched for a moment.
+   */
+  private unstick(b: SimBall, touched: boolean) {
+    if (b.ghost > 0) b.ghost--;
+    const st = this.stall.get(b) ?? { x: b.x, y: b.y, ticks: 0, contact: 0 };
+    this.stall.set(b, st);
+    st.contact = touched ? st.contact + 1 : Math.max(0, st.contact - 2);
+    if (Math.hypot(b.x - st.x, b.y - st.y) > 60) {
+      st.x = b.x;
+      st.y = b.y;
+      st.ticks = 0;
+    } else {
+      st.ticks++;
+    }
+    if (st.ticks < STALL_TICKS && st.contact < STALL_TICKS) return;
+    st.ticks = st.contact = 0;
+    const A = this.A;
+    const dx = A.CX - b.x, dy = A.CY - b.y;
+    const d = Math.hypot(dx, dy) || 1;
+    b.x += (dx / d) * 30;
+    b.y += (dy / d) * 30;
+    st.x = b.x;
+    st.y = b.y;
+    const ang = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.9;
+    b.vx = Math.cos(ang) * 11;
+    b.vy = Math.sin(ang) * 11;
+    b.lastTouch = b.prevTouch = null;
+    b.ghost = 18;
+    this.events.push({ k: 'bumper', x: b.x, y: b.y, side: 0 });
+  }
+
+  /** Corner/wall bounces, goals and bumpers for one ball. Returns true if a goal was scored. */
+  private ballWalls(b: SimBall): boolean {
+    const A = this.A;
+    let rx = b.x - A.CX, ry = b.y - A.CY;
+    const q = quadrant(rx, ry);
+    const diag = this.lim.diag[q];
+    const excess = Math.abs(rx) + Math.abs(ry) - (diag - b.r * SQRT2);
+    if (excess > 0) {
+      const nx = Math.sign(rx) * Math.SQRT1_2, ny = Math.sign(ry) * Math.SQRT1_2;
+      const dot = b.vx * nx + b.vy * ny;
+      if (diag < A.DIAG) {
+        // Corner between two dead goals: the moved-in diagonal is a bumper too.
+        const [sx, sy] = quadrantSides(q);
+        const ang = Math.atan2(-ny, -nx) + (Math.random() - 0.5) * 0.55;
+        const speed = PHYS.BUMPER_SPEED * (this.power === 'HYPER' ? 1.25 : 1);
+        b.vx = Math.cos(ang) * speed;
+        b.vy = Math.sin(ang) * speed;
+        this.bumperFlash[sx] = this.bumperFlash[sy] = 160;
+        this.events.push({ k: 'bumper', x: b.x, y: b.y, side: sy });
+      } else if (dot > 0) {
+        b.vx -= 2 * dot * nx;
+        b.vy -= 2 * dot * ny;
+        this.events.push({ k: 'wall' });
+      }
+      rx -= Math.sign(rx) * excess / 2;
+      ry -= Math.sign(ry) * excess / 2;
+      b.x = A.CX + rx;
+      b.y = A.CY + ry;
+    }
+
+    for (const s of SIDES) {
+      const n = SIDE_NORMAL[s];
+      const perp = perpOf(s);
+      const lim = this.lim.side[s];
+      const along = (b.x - A.CX) * n.x + (b.y - A.CY) * n.y;
+      if (along + b.r <= lim) continue;
+      const lat = (b.x - A.CX) * perp.x + (b.y - A.CY) * perp.y;
+      const inMouth = this.hasGoal(s) && Math.abs(lat) < A.GOAL_W / 2 - b.r * 0.25;
+      // A dead 1-vs-all goal's moved-in wall is a bumper along its whole length.
+      if (lim < wallDist(A, s)) {
+        this.bumper(s, b, lat);
+      } else if (inMouth && this.goalOpen(s)) {
+        if (along > lim + 18) {
+          this.scoreGoal(s, b);
+          return true;
+        }
+      } else if (inMouth) {
+        this.bumper(s, b, lat);
+      } else {
+        const a = lim - b.r;
+        b.x = A.CX + n.x * a + perp.x * lat;
+        b.y = A.CY + n.y * a + perp.y * lat;
+        const vn = b.vx * n.x + b.vy * n.y;
+        if (vn > 0) {
+          b.vx -= 1.95 * vn * n.x;
+          b.vy -= 1.95 * vn * n.y;
+          this.events.push({ k: 'wall' });
+        }
+      }
+    }
+    return false;
+  }
+
+  private closestBall(p: { x: number; y: number }) {
+    let best = this.balls[0];
+    let bd = Infinity;
+    for (const b of this.balls) {
+      const d = Math.hypot(b.x - p.x, b.y - p.y);
+      if (d < bd) { bd = d; best = b; }
+    }
+    return best;
+  }
+
+  /** Keep the current chaser until another attacker is clearly closer. */
+  private isChaser(p: SimPlayer, ball: SimBall) {
+    let teamPicks = this.chasers.get(ball);
+    if (!teamPicks) {
+      teamPicks = new Map();
+      this.chasers.set(ball, teamPicks);
+    }
+    const current = teamPicks.get(p.team);
+    let best: SimPlayer | undefined;
+    let bd = Infinity;
+    for (const m of this.players) {
+      if (m.team !== p.team || m.role !== 'attacker' || m.frozenMs > 0) continue;
+      const d = Math.hypot(m.x - ball.x, m.y - ball.y) - (m === current ? 24 : 0);
+      if (d < bd) { bd = d; best = m; }
+    }
+    if (best) teamPicks.set(p.team, best);
+    return best === p;
+  }
+
+  /**
+   * 1-vs-all bot decision: get back when the ball threatens our goal, otherwise attack it if
+   * we're one of the two closest robots (or right next to it), else roam up the pitch.
+   */
+  private ffaPlan(p: SimPlayer, ball: SimBall, bAlong: number, lim: number): 'defend' | 'chase' | 'support' {
+    const A = this.A;
+    const n = SIDE_NORMAL[p.side];
+    const vAlong = ball.vx * n.x + ball.vy * n.y;
+    const pAlong = (p.x - A.CX) * n.x + (p.y - A.CY) * n.y;
+    const d = Math.hypot(p.x - ball.x, p.y - ball.y);
+    const danger = (vAlong > 1.2 && bAlong > -40) || bAlong > lim - 110;
+    // Already goal-side and on the ball: clear it forward rather than backing off.
+    if (danger && !(d < 70 && pAlong > bAlong)) return 'defend';
+    let closer = 0;
+    for (const o of this.players) {
+      if (o === p || o.frozenMs > 0 || !this.isAlive(o)) continue;
+      if (Math.hypot(o.x - ball.x, o.y - ball.y) < d) closer++;
+    }
+    // Bots stay in their own half: a ball past the centre line is left to the others.
+    if (bAlong < -FFA_REACH) return 'support';
+    if (closer === 0 || d < 120 || (closer === 1 && d < 240)) return 'chase';
+    return 'support';
+  }
+
+  private botThink(p: SimPlayer) {
+    const A = this.A;
+    const ball = this.closestBall(p);
+    if (!ball) { p.vx = p.vy = 0; return; }
+    const n = SIDE_NORMAL[p.side];
+    const perp = perpOf(p.side);
+    const bAlong = (ball.x - A.CX) * n.x + (ball.y - A.CY) * n.y;
+    const bLat = (ball.x - A.CX) * perp.x + (ball.y - A.CY) * perp.y;
+    const ffa = this.mode === 'ffa';
+    const lim = wallDist(A, p.side);
+
+    let tx: number, ty: number;
+    // Team Up: only keepers defend. (Letting every attacker fall back created scrums that pinned
+    // the ball.) 1-vs-all: every bot guards its own goal but plays out whenever it's safe.
+    const plan = ffa ? this.ffaPlan(p, ball, bAlong, lim)
+      : p.role === 'keeper' ? 'defend' : this.isChaser(p, ball) ? 'chase' : 'support';
+    if (plan === 'defend') {
+      // Keepers only rush out when the ball is close, and track it a little loosely.
+      const guard = ffa ? lim - 80 : lim - 40;
+      const rush = ffa ? 95 : lim - 100;
+      const weight = clamp((bAlong - rush + 24) / 48, 0, 1);
+      const along = guard + (bAlong + 10 - guard) * weight;
+      const span = ffa ? A.GOAL_W / 2 + 15 : A.GOAL_W / 2 - 22;
+      const lat = clamp(bLat * (p.role === 'keeper' ? (ffa ? 0.85 : 0.6) : 1), -span, span);
+      tx = A.CX + n.x * along + perp.x * lat;
+      ty = A.CY + n.y * along + perp.y * lat;
+    } else if (plan === 'support') {
+      // Support: only one attacker per team chases; the rest spread out so robots don't pile up.
+      const mates = this.players.filter(m => m.team === p.team && m.role === 'attacker' && m.id !== p.id);
+      const idx = mates.filter(m => m.num < p.num).length;
+      if (ffa) {
+        // Roam between our goal and the ball, well out of the box, ready for a loose ball.
+        const span = A.GOAL_W / 2;
+        const gx = A.CX + n.x * (lim - 95) + perp.x * clamp(bLat * 0.5, -span, span);
+        const gy = A.CY + n.y * (lim - 95) + perp.y * clamp(bLat * 0.5, -span, span);
+        const k = bAlong > 0 ? 0.45 : 0.6;
+        tx = gx + (ball.x - gx) * k;
+        ty = gy + (ball.y - gy) * k;
+      } else {
+        // Hold a lane: a bit behind the ball (towards own goal), spread across the pitch.
+        const lanes = [-1, 1, -0.4, 0.4];
+        const along = clamp(bAlong + (idx < 2 ? 70 : 150), -lim + 120, lim - 110);
+        const lat = lanes[idx % 4] * (A.HY - 60);
+        tx = A.CX + n.x * along + perp.x * lat;
+        ty = A.CY + n.y * along + perp.y * lat;
+      }
+    } else {
+      // Chaser: get behind the ball and push it towards the nearest open enemy goal.
+      let gx = A.CX, gy = A.CY, gd = Infinity;
+      for (const s of SIDES) {
+        if (!this.goalOpen(s) || sideOwner(this.mode, s) === p.team) continue;
+        const lim2 = wallDist(A, s);
+        const ox = A.CX + SIDE_NORMAL[s].x * lim2, oy = A.CY + SIDE_NORMAL[s].y * lim2;
+        const d = Math.hypot(ox - ball.x, oy - ball.y);
+        if (d < gd) { gd = d; gx = ox; gy = oy; }
+      }
+      const dl = Math.hypot(gx - ball.x, gy - ball.y) || 1;
+      const dx = (gx - ball.x) / dl, dy = (gy - ball.y) / dl;
+      const ahead = (p.x - ball.x) * dx + (p.y - ball.y) * dy > 0;
+      const back = ball.r + p.r - 4;
+      tx = ball.x - dx * back;
+      ty = ball.y - dy * back;
+      if (ahead) {
+        // Circle round the ball instead of pushing it backwards.
+        tx = ball.x - dx * (back + 26) - dy * 30;
+        ty = ball.y - dy * (back + 26) + dx * 30;
+      }
+    }
+
+    if (ffa && plan !== 'defend') {
+      // Never wander further than half the pitch from our own goal.
+      const tAlong = (tx - A.CX) * n.x + (ty - A.CY) * n.y;
+      if (tAlong < -FFA_REACH) {
+        tx += n.x * (-FFA_REACH - tAlong);
+        ty += n.y * (-FFA_REACH - tAlong);
+      }
+    }
+
+    // Don't bump the ball towards our own goal on the way: if it sits between us and our
+    // goal and we're about to touch it, step round it instead.
+    {
+      const bx = ball.x - p.x, by = ball.y - p.y;
+      const bd = Math.hypot(bx, by) || 1;
+      const ownward = (bx * n.x + by * n.y) / bd;
+      if (bd < p.r + ball.r + 28 && ownward > 0.25) {
+        let wx = -by / bd, wy = bx / bd;
+        if (wx * (tx - p.x) + wy * (ty - p.y) < 0) { wx = -wx; wy = -wy; }
+        tx = p.x + wx * 40 - (bx / bd) * 15;
+        ty = p.y + wy * 40 - (by / bd) * 15;
+      }
+    }
+
+    const dx = tx - p.x, dy = ty - p.y;
+    const d = Math.hypot(dx, dy);
+    // Team Up keepers are a touch slower so long shots can beat them.
+    // 1-vs-all bots hustle a bit more when they go forward.
+    const speed = PHYS.PLAYER_SPEED * PHYS.BOT_SPEED
+      * (!ffa && p.role === 'keeper' ? 0.75 : ffa && plan === 'chase' ? 1.1 : 1);
+    // Ease into position and limit acceleration, including sudden reversals.
+    const scale = d < 1 ? 0 : speed / Math.max(18, d);
+    const ax = dx * scale - p.vx, ay = dy * scale - p.vy;
+    const blend = Math.min(0.28, speed * 0.16 / (Math.hypot(ax, ay) || 1));
+    p.vx += ax * blend;
+    p.vy += ay * blend;
+    if (d < 1 && Math.hypot(p.vx, p.vy) < 0.08) p.vx = p.vy = 0;
+  }
+
+  private bumper(s: Side, b: SimBall, lat: number) {
+    const A = this.A;
+    const n = SIDE_NORMAL[s];
+    const perp = perpOf(s);
+    const a = this.lim.side[s] - b.r - 4;
+    b.x = A.CX + n.x * a + perp.x * lat;
+    b.y = A.CY + n.y * a + perp.y * lat;
+    const speed = PHYS.BUMPER_SPEED * (this.power === 'HYPER' ? 1.25 : 1);
+    const base = Math.atan2(-n.y, -n.x) + (Math.random() - 0.5) * 0.55;
+    b.vx = Math.cos(base) * speed;
+    b.vy = Math.sin(base) * speed;
+    this.bumperFlash[s] = 160;
+    this.events.push({ k: 'bumper', x: b.x, y: b.y, side: s });
+  }
+
+  /**
+   * A save: p touches a ball someone else sent that was heading into p's own open goal
+   * from close range.
+   */
+  private isSave(p: SimPlayer, b: SimBall): boolean {
+    if (b.lastTouch === p.id) return false;
+    const A = this.A;
+    for (const s of SIDES) {
+      if (!this.goalOpen(s) || sideOwner(this.mode, s) !== p.team) continue;
+      const n = SIDE_NORMAL[s];
+      const perp = perpOf(s);
+      const lim = wallDist(A, s);
+      const along = (b.x - A.CX) * n.x + (b.y - A.CY) * n.y;
+      const vAlong = b.vx * n.x + b.vy * n.y;
+      if (vAlong < 1.5 || along < lim - 230) continue;
+      const t = (lim - along) / vAlong;
+      const lat = (b.x - A.CX) * perp.x + (b.y - A.CY) * perp.y + (b.vx * perp.x + b.vy * perp.y) * t;
+      if (Math.abs(lat) < A.GOAL_W / 2 + b.r) return true;
+    }
+    return false;
+  }
+
+  private scoreGoal(side: Side, ball: SimBall) {
+    const team = sideOwner(this.mode, side);
+    this.teamHp[team] = Math.max(0, this.teamHp[team] - 1);
+    const scorer = ball.lastTouch ? this.player(ball.lastTouch) : undefined;
+    const own = !scorer || scorer.team === team;
+    let assist: SimPlayer | undefined;
+    if (scorer && own) scorer.ownGoals++;
+    if (scorer && !own) {
+      scorer.goals++;
+      const prev = ball.prevTouch ? this.player(ball.prevTouch) : undefined;
+      if (prev && prev.id !== scorer.id && prev.team === scorer.team) {
+        prev.assists++;
+        assist = prev;
+      }
+    }
+    this.events.push({ k: 'goal', side, team, scorer: scorer?.id ?? null, assist: assist?.id ?? null, own, hp: this.teamHp[team] });
+    this.phase = 'goal';
+    this.phaseMs = RULES.GOAL_PAUSE_MS;
+  }
+
+  private afterGoal() {
+    const alive: number[] = [];
+    for (let t = 0; t < this.teamCount; t++) if (this.teamHp[t] > 0) alive.push(t);
+    if (alive.length > 1) {
+      const lead = this.suddenDeath ? this.leader() : -1;
+      if (lead >= 0) this.endRound(lead);
+      else this.kickoff(1000);
+      return;
+    }
+    this.endRound(alive[0] ?? -1);
+  }
+
+  /** Fallback tiebreak: most lives, then most goals scored, then lowest index. */
+  private bestTeam(): number {
+    const goalsOf = (t: number) => this.players.filter(p => p.team === t).reduce((s, p) => s + p.goals, 0);
+    return [...Array(this.teamCount).keys()]
+      .filter(t => this.players.some(p => p.team === t))
+      .sort((a, b) => this.teamHp[b] - this.teamHp[a] || goalsOf(b) - goalsOf(a) || a - b)[0] ?? 0;
+  }
+
+  /** Alive team with strictly the most lives, or -1 on a tie. */
+  private leader(): number {
+    let best = -1, bestHp = 0, tie = false;
+    for (let t = 0; t < this.teamCount; t++) {
+      const hp = this.teamHp[t];
+      if (hp <= 0) continue;
+      if (hp > bestHp) { best = t; bestHp = hp; tie = false; }
+      else if (hp === bestHp) tie = true;
+    }
+    return tie ? -1 : best;
+  }
+
+  private endRound(winner: number) {
+    this.suddenDeath = false;
+    if (winner < 0) winner = this.bestTeam(); // never a draw
+    if (winner >= 0) this.teamWins[winner]++;
+    this.events.push({ k: 'round', round: this.round, winner });
+    this.clearPower();
+    // One game per match: it ends as soon as the chosen time/score condition is met.
+    this.matchWinner = winner;
+    this.phase = 'matchOver';
+    this.phaseMs = RULES.MATCH_OVER_MS;
+    this.events.push({ k: 'match', winner });
+  }
+
+  // ───────────────────────── power-ups ─────────────────────────
+
+  private clearPower() {
+    this.power = null;
+    this.powerMs = 0;
+    this.powerTeam = -1;
+    if (this.balls.length > 1) this.balls = [this.balls[0]];
+    this.balls.forEach(b => (b.r = PHYS.BALL_R));
+    this.players.forEach(p => (p.frozenMs = 0));
+  }
+
+  /** Draw from a shuffled bag: each power once per cycle, never the same twice in a row. */
+  private drawPower(): PowerType {
+    if (!this.powerBag.length) {
+      const bag = [...POWER_TYPES];
+      for (let i = bag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [bag[i], bag[j]] = [bag[j], bag[i]];
+      }
+      if (bag[bag.length - 1] === this.lastPower) [bag[0], bag[bag.length - 1]] = [bag[bag.length - 1], bag[0]];
+      this.powerBag = bag;
+    }
+    this.lastPower = this.powerBag.pop()!;
+    return this.lastPower;
+  }
+
+  private triggerPower() {
+    const A = this.A;
+    const type = this.drawPower();
+    this.clearPower();
+    const main = this.balls[0] ?? this.newBall(A.CX, A.CY, 0, PHYS.BALL_START_SPEED);
+    if (!this.balls.length) this.balls.push(main);
+    this.power = type;
+    this.powerMs = RULES.EVENT_DURATION_MS;
+
+    const owner = main.lastTouch ? this.player(main.lastTouch) : undefined;
+    const aliveTeams = [...Array(this.teamCount).keys()].filter(t => this.teamHp[t] > 0);
+    const ownerTeam = owner?.team ?? aliveTeams[Math.floor(Math.random() * aliveTeams.length)] ?? 0;
+    this.powerTeam = ownerTeam;
+    const D = RULES.EVENT_DURATION_MS;
+
+    if (type === 'TRIPLE') {
+      const ang = Math.atan2(main.vy, main.vx);
+      const sp = Math.max(5.5, Math.hypot(main.vx, main.vy));
+      main.vx = Math.cos(ang) * sp;
+      main.vy = Math.sin(ang) * sp;
+      for (const off of [-0.65, 0.65]) {
+        const b = this.newBall(main.x, main.y, ang + off, sp);
+        b.lastTouch = main.lastTouch;
+        b.prevTouch = main.prevTouch;
+        this.balls.push(b);
+      }
+    } else if (type === 'HYPER') {
+      for (const b of this.balls) {
+        const ang = Math.atan2(b.vy, b.vx);
+        b.vx = Math.cos(ang) * PHYS.HYPER_SPEED;
+        b.vy = Math.sin(ang) * PHYS.HYPER_SPEED;
+      }
+    } else if (type === 'GIANT') {
+      this.balls.forEach(b => (b.r = PHYS.BALL_R_GIANT));
+
+    }
+    this.events.push({ k: 'power', type, x: main.x, y: main.y, team: ownerTeam, owner: owner?.id ?? null });
+  }
+}
+
+/**
+ * Build the roster from the humans that want to play plus the bot counts the host picked.
+ * FFA: `bots[0]` bots fill empty seats (seats left empty become bumpers).
+ * Team Up: `bots[t]` bots join team t. At least two sides always take part.
+ */
+export function buildRoster(
+  mode: Mode,
+  humans: { id: string; name: string; team: number }[],
+  bots: number[],
+): RosterEntry[] {
+  const roster: RosterEntry[] = [];
+  let botN = 0;
+  const bot = (team: number): RosterEntry => ({ id: `bot-${++botN}`, name: `BOT ${botN}`, isBot: true, team });
+
+  if (mode === 'ffa') {
+    const taken = new Set<number>();
+    const queue: typeof humans = [];
+    for (const h of humans.slice(0, 4)) {
+      if (h.team >= 0 && h.team < 4 && !taken.has(h.team)) {
+        taken.add(h.team);
+        roster.push({ ...h, isBot: false });
+      } else queue.push(h);
+    }
+    for (const h of queue) {
+      const t = [0, 1, 2, 3].find(i => !taken.has(i))!;
+      taken.add(t);
+      roster.push({ ...h, team: t, isBot: false });
+    }
+    let want = Math.max(Math.min(bots[0] ?? 0, 4 - taken.size), 2 - taken.size);
+    for (let t = 0; t < 4 && want > 0; t++) {
+      if (taken.has(t)) continue;
+      roster.push(bot(t));
+      want--;
+    }
+    return roster.sort((a, b) => a.team - b.team);
+  }
+
+  const teams: RosterEntry[][] = [[], []];
+  for (const h of humans) {
+    const t = h.team === 1 ? 1 : 0;
+    const pick = teams[t].length < MAX_TEAM_SIZE ? t : 1 - t;
+    if (teams[pick].length < MAX_TEAM_SIZE) teams[pick].push({ ...h, team: pick, isBot: false });
+  }
+  for (const t of [0, 1]) {
+    const n = Math.max(Math.min(bots[t] ?? 0, MAX_TEAM_SIZE - teams[t].length), teams[t].length ? 0 : 1);
+    for (let i = 0; i < n; i++) teams[t].push(bot(t));
+  }
+  return [...teams[0], ...teams[1]];
+}

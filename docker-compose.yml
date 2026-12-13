@@ -1,0 +1,12 @@
+services:
+  ma-ball:
+    build: .
+    image: ma-ball:latest
+    container_name: ma-ball
+    restart: unless-stopped
+    # Host networking so the server sees each device's real LAN IP
+    # (one account per IP). Open http://<server-ip>:1234 on the same network.
+    network_mode: host
+    environment:
+      - PORT=1234
+      - HOST=0.0.0.0

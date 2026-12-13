@@ -1,0 +1,36 @@
+# MA-BALL
+
+Sepak bola robot RC di arena oktagon. Multiplayer realtime lintas device, satu pertandingan per server.
+
+## Arena online
+Pilih **Host Game** saat arena kosong. Pemain lain memilih **Join Game** di alamat yang sama.
+Hanya host yang dapat memulai pertandingan. Jika host keluar, pemain aktif yang paling awal masuk mengambil alih.
+Jika pemain manusia terakhir keluar atau terputus, pertandingan langsung berhenti, termasuk saat ada penonton.
+Latihan offline berjalan terpisah.
+
+## Mode
+- **1 vs Semua**: 4 pemain, masing-masing menjaga 1 gawang (5 nyawa). Gawang tim yang tersingkir berubah jadi bumper.
+- **Team Up**: Biru vs Merah, hingga 5 vs 5. Tiap tim menjaga 2 gawang dengan nyawa bersama (6).
+- Ronde 3 menit, 3 ronde per pertandingan. Kalau waktu habis dan nyawa seri, lanjut sudden death (maks 90 detik).
+- Kursi kosong diisi bot. Yang masuk saat pertandingan berjalan otomatis menonton. Selama masih ada pemain aktif, pemain yang terputus digantikan bot dan bisa masuk lagi dalam 30 detik.
+- Latihan offline (vs bot) jalan langsung di browser tanpa server.
+
+## Struktur
+```
+shared/   logika game (fisika, AI bot, aturan): dipakai server dan client
+server/   Colyseus room "match" (authoritative, 60 tick/s, patch 30/s) + static file server
+client/   Vite + Svelte 5 + Tailwind v4, render Canvas 2D
+```
+
+## Development
+```bash
+npm install
+npm run dev:server   # :1234
+npm run dev:client   # :5173 (client connects to :1234)
+npm run check
+```
+
+## Deploy (server ini)
+```bash
+docker compose up -d --build   # container "ma-ball", port 1234
+```
