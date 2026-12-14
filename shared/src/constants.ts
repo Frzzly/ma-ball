@@ -104,15 +104,16 @@ export const PHYS = {
   BOT_SPEED: 0.9,
   BALL_R: 11,
   BALL_R_GIANT: 22,
-  BALL_START_SPEED: 4.5,
-  BALL_MIN_SPEED: 2.3,
-  BALL_FRICTION: 0.993,
-  KICK: 8.0,
-  KICK_POWER: 10.8,
+  /** Ball speeds are px/tick. Normal play is tuned slow; Hyper Ball keeps its own pace. */
+  BALL_START_SPEED: 3.5,
+  BALL_MIN_SPEED: 1.6,
+  BALL_FRICTION: 0.99,
+  KICK: 6.5,
+  KICK_POWER: 8.5,
   KICK_HYPER: 13.5,
   HYPER_SPEED: 11.8,
   /** Ball speed off a bumper (dead 1-vs-all goal line); Hyper Ball adds 25%. */
-  BUMPER_SPEED: 8.5,
+  BUMPER_SPEED: 7.0,
 } as const;
 
 export const SIDE_NAMES = ['bottom', 'left', 'top', 'right'] as const;
