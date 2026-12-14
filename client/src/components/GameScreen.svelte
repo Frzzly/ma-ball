@@ -11,6 +11,7 @@
   import Lobby from './Lobby.svelte';
   import Overlays from './Overlays.svelte';
   import TouchControls from './TouchControls.svelte';
+  import ControllerPad from './ControllerPad.svelte';
   import PowerPanel from './PowerPanel.svelte';
   import PauseMenu from './PauseMenu.svelte';
   import Icon from './ui/Icon.svelte';
@@ -33,22 +34,57 @@
   const inLobby = $derived(view?.phase === 'lobby');
   const watching = $derived(playing && !!me && !me.inMatch);
   const coarse = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
-  /** Phones play on their own screen: the arena plus touch controls that never cover it. */
-  const touchUi = $derived(coarse && playing && !!me?.inMatch && view?.phase !== 'matchOver');
+
+  /**
+   * Online phones are controllers by default (the arena is on the main screen).
+   * "arena" draws the match on the phone too; the choice is remembered per browser.
+   */
+  const VIEW_KEY = 'maball:phone-view';
+  let phoneView = $state<'pad' | 'arena'>(readPhoneView());
+  function readPhoneView(): 'pad' | 'arena' {
+    try { return localStorage.getItem(VIEW_KEY) === 'arena' ? 'arena' : 'pad'; } catch { return 'pad'; }
+  }
+  function setPhoneView(v: 'pad' | 'arena') {
+    phoneView = v;
+    try { localStorage.setItem(VIEW_KEY, v); } catch { /* Private browsing may disable storage. */ }
+  }
+  const phoneOnline = $derived(coarse && session.kind === 'online' && playing);
+  const controller = $derived(phoneOnline && phoneView === 'pad' && view?.phase !== 'matchOver');
+  const portrait = new MediaQuery('(orientation: portrait)');
+  const landscapePad = $derived(controller && !!me?.inMatch);
+  const sideways = $derived(landscapePad && portrait.current);
+
+  // Browsers may only allow a native lock in fullscreen. The pad also rotates
+  // in CSS so a player can use it immediately even with OS rotation disabled.
+  $effect(() => {
+    if (!landscapePad) return;
+    const orientation = screen.orientation as ScreenOrientation & {
+      lock?: (mode: 'landscape') => Promise<void>;
+    };
+    if (!orientation?.lock) return;
+    void orientation.lock('landscape').catch(() => {});
+    return () => orientation.unlock();
+  });
+
+  /** Arena on the phone: touch controls that never cover it. */
+  const touchUi = $derived(coarse && !controller && playing && !!me?.inMatch && view?.phase !== 'matchOver');
   const landscape = new MediaQuery('(orientation: landscape)');
   /** Landscape phone: joystick column left of the arena, turbo column right of it. */
   const sideControls = $derived(touchUi && landscape.current);
 
   const mode = $derived((view?.mode ?? 'ffa') as Mode);
   const wide = new MediaQuery('(min-width: 760px) and (min-height: 440px)');
-  const sideScores = $derived(wide.current && mode === 'ffa' && playing && !touchUi);
+  const sideScores = $derived(wide.current && mode === 'ffa' && playing && !controller && !touchUi);
   const canControl = $derived(session.kind === 'offline' || view?.hostId === session.myId);
   let menuOpen = $state(false);
-  const showMenu = $derived(playing && (menuOpen || view?.phase === 'paused'));
+  /** The phone pad's layout editor is open; the pause menu steps aside so it doesn't cover it. */
+  let padEditing = $state(false);
+  const showMenu = $derived(playing && (menuOpen || view?.phase === 'paused') && !padEditing);
 
   // Back in the lobby (or match ended): close the menu.
   $effect(() => {
     if (!playing) menuOpen = false;
+    if (!landscapePad) padEditing = false;
   });
 
   function togglePause() {
@@ -73,6 +109,7 @@
   // Re-layout when the mode (pitch shape) changes.
   $effect(() => {
     mode;
+    controller;
     sideControls;
     refit();
   });
@@ -82,6 +119,10 @@
     const unbindKeys = bindKeyboard();
 
     const fit = () => {
+      if (controller) {
+        inputView.rotated = false;
+        return;
+      }
       const m = (session.view?.mode ?? 'ffa') as Mode;
       let w: number, aspect: number, rotated: boolean;
       if (sideControls) {
@@ -113,6 +154,7 @@
     fit();
 
     const offFx = session.onFx(e => {
+      if (controller) return;
       renderer.fx(e, (session.view?.mode ?? 'ffa') as Mode);
       if (e.k === 'kick') sfx.kick();
       else if (e.k === 'wall') sfx.wall();
@@ -128,7 +170,7 @@
       const dt = Math.min(50, now - last);
       last = now;
       session.update(now);
-      renderer.draw(session.frame(now), now, dt);
+      if (!controller) renderer.draw(session.frame(now), now, dt);
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
@@ -150,13 +192,14 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="flex h-dvh flex-col overflow-hidden no-select">
-  <Hud {session} {onexit} onpause={togglePause} />
-  {#if view && playing && !sideScores && !sideControls}
+<div class="flex h-dvh flex-col overflow-hidden no-select" class:sideways class:pad={landscapePad}>
+  <Hud {session} {onexit} onpause={togglePause} slim={sideControls}
+    phoneView={phoneOnline ? phoneView : undefined} onphoneview={setPhoneView} />
+  {#if view && playing && !controller && !sideScores && !sideControls}
     <Scoreboard {view} myId={session.myId} />
   {/if}
 
-  {#if view && playing && !sideScores && !sideControls}
+  {#if view && playing && !controller && !sideScores && !sideControls}
     <div class="px-2 pt-2 sm:px-4 lg:hidden"><PowerPanel {view} compact /></div>
   {/if}
 
@@ -165,9 +208,24 @@
     <Lobby {session} {view} {onexit} />
   {/if}
 
+  {#if controller}
+    {#if !landscapePad}
+    <section class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-5 text-center">
+      <p class="lbl">{watching ? 'Spectator' : 'Controller'}</p>
+      <p class="font-display text-2xl font-bold text-accent">{me?.name ?? ''}</p>
+      <p class="text-sm text-muted">Watch the match on the main screen.</p>
+      <Button class="mt-2" onclick={() => setPhoneView('arena')}><Icon name="map" size={16} /> Show arena on this phone</Button>
+    </section>
+    {/if}
+    {#if showMenu}
+      <PauseMenu {session} {canControl} {onexit} onclose={() => (menuOpen = false)}
+        oneditcontrols={landscapePad ? () => (padEditing = true) : undefined} />
+    {/if}
+  {/if}
+
   <!-- The arena stays mounted (hidden in the lobby) so the renderer keeps its canvas. -->
   <main bind:this={arena} class:balanced={sideScores} class:touchSides={sideControls}
-    class="relative min-h-0 flex-1 gap-3 px-2 pt-2 sm:px-4 {inLobby ? 'hidden' : 'flex'} {touchUi ? 'pb-2' : 'pb-2 sm:pb-4'}">
+    class="relative min-h-0 flex-1 gap-3 px-2 pt-2 sm:px-4 {inLobby || controller ? 'hidden' : 'flex'} {touchUi ? 'pb-2' : 'pb-2 sm:pb-4'}">
     {#if sideControls && view && me}
       <aside class="flex min-w-0 flex-1 flex-col gap-2" aria-label="Joystick">
         <Scoreboard {view} myId={session.myId} side="left" />
@@ -200,7 +258,7 @@
         </div>
         <Scoreboard {view} myId={session.myId} side="right" />
       </aside>
-    {:else if view && playing}
+    {:else if view && playing && !controller}
       <aside class="hidden w-64 shrink-0 overflow-y-auto lg:block" aria-label="Power-up">
         <PowerPanel {view} />
       </aside>
@@ -229,7 +287,12 @@
     </footer>
   {:else if playing && me?.inMatch && view?.phase !== 'matchOver'}
     {#if coarse}
-      {#if !sideControls}<TouchControls boost={me.boost} />{/if}
+      {#if controller}
+        <ControllerPad boost={me.boost} player={me.name} {sideways} bind:editing={padEditing}
+          onshowarena={() => setPhoneView('arena')} />
+      {:else if !sideControls}
+        <TouchControls boost={me.boost} />
+      {/if}
     {:else}
       <footer class:balancedFooter={sideScores} class="flex items-center justify-center gap-5 border-t border-line px-4 py-2 text-[12px] text-faint">
         <span><b class="kc">WASD</b> / arrows move</span>
@@ -269,9 +332,23 @@
   /* Landscape phone: control columns hug the screen edges, clear of notches. */
   main.touchSides {
     gap: 8px;
+    padding-top: 6px;
     padding-left: max(8px, env(safe-area-inset-left));
     padding-right: max(8px, env(safe-area-inset-right));
     padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+  .pad {
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+  .sideways {
+    position: fixed;
+    top: 0;
+    left: 100dvw;
+    width: 100dvh;
+    height: 100dvw;
+    transform-origin: top left;
+    transform: rotate(90deg);
+    padding-inline: env(safe-area-inset-top) env(safe-area-inset-bottom);
   }
   main.touchSides > aside {
     min-width: 120px;

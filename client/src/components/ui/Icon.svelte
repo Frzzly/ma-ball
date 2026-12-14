@@ -19,6 +19,9 @@
   import Goal from '@lucide/svelte/icons/goal';
   import Users from '@lucide/svelte/icons/users';
   import Gamepad from '@lucide/svelte/icons/gamepad-2';
+  import MapIcon from '@lucide/svelte/icons/map';
+  import Maximize from '@lucide/svelte/icons/maximize';
+  import Minimize from '@lucide/svelte/icons/minimize';
 
   const ICONS = {
     sound: Volume2,
@@ -40,6 +43,9 @@
     goal: Goal,
     users: Users,
     gamepad: Gamepad,
+    map: MapIcon,
+    maximize: Maximize,
+    minimize: Minimize,
   };
   export type IconName = keyof typeof ICONS;
 </script>
