@@ -4,6 +4,7 @@ import {
   type BallView, type GameEvent, type Input, type MatchView, type Mode, type PlayerView,
 } from '@maball/shared';
 import { readInput } from './input';
+import { deviceId } from './device';
 
 export interface FramePlayer extends PlayerView {
   isMe: boolean;
@@ -126,7 +127,7 @@ export class OnlineSession extends Session {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const host = import.meta.env.DEV ? `${location.hostname}:1234` : location.host;
     try {
-      const room = await new Client(`${proto}://${host}`).join('match', { name: this.name, intent: this.intent });
+      const room = await new Client(`${proto}://${host}`).join('match', { name: this.name, intent: this.intent, device: deviceId() });
       if (this.disposed) {
         room.leave();
         return;

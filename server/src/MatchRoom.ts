@@ -1,4 +1,4 @@
-import { Room, ServerError, type AuthContext, type Client } from '@colyseus/core';
+import { Room, ServerError, type Client } from '@colyseus/core';
 import {
   DEFAULT_BOTS, DEFAULT_RULES, Game, MAX_TEAM_SIZE, MODES, TARGET_MAX, TARGET_MIN, TICK_MS, buildRoster, sanitizeInput,
   type GameEvent, type InputMsg, type Mode,
@@ -8,17 +8,16 @@ import { BallS, MatchS, PlayerS } from './schema.ts';
 const RECONNECT_SECONDS = 30;
 /** Close code sent to a tab that was replaced by a newer tab from the same device. */
 const CLOSE_REPLACED = 4101;
-/** One account per IP address (a LAN game: every device has its own IP). DEDUPE_BY_IP=0 turns it off. */
-const DEDUPE_BY_IP = process.env.DEDUPE_BY_IP !== '0';
+/** Random per-browser id the client keeps in localStorage (see client/src/lib/device.ts). */
+const DEVICE_ID_RE = /^[0-9a-f]{32}$/;
 
 const PLAYER_FIELDS = [
   'name', 'isBot', 'connected', 'spectator', 'team', 'inMatch', 'side', 'num',
   'x', 'y', 'r', 'boost', 'frozen', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
 ] as const;
 
-function normalizeIp(ip: string | undefined): string {
-  if (!ip) return '';
-  return ip.replace(/^::ffff:/, '');
+function cleanDeviceId(raw: unknown): string {
+  return typeof raw === 'string' && DEVICE_ID_RE.test(raw) ? raw : '';
 }
 
 function cleanName(raw: unknown): string {
@@ -52,8 +51,8 @@ export class MatchRoom extends Room<{ state: MatchS }> {
   private tickCount = 0;
   /** Humans who left for good during a match; their bot is removed at match end. */
   private departed = new Set<string>();
-  /** sessionId → IP address. */
-  private ipOf = new Map<string, string>();
+  /** sessionId → device id. One player per device (browser profile), so a second tab takes over. */
+  private deviceOf = new Map<string, string>();
 
   onCreate() {
     this.state.phase = 'lobby';
@@ -149,20 +148,17 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     });
   }
 
-  onAuth(_client: Client, _options: unknown, ctx: AuthContext) {
-    return { ip: normalizeIp(ctx?.ip) };
-  }
-
-  onJoin(client: Client, options?: { name?: string; spectate?: boolean; intent?: 'host' | 'join' }) {
+  onJoin(client: Client, options?: { name?: string; spectate?: boolean; intent?: 'host' | 'join'; device?: string }) {
     const hosted = this.state.players.get(this.state.hostId)?.connected;
     if (options?.intent === 'host' && hosted) throw new ServerError(4201, 'Arena already hosted');
     if (options?.intent !== 'host' && !hosted) throw new ServerError(4202, 'No host yet');
-    const ip: string = (client.auth as { ip?: string } | undefined)?.ip ?? '';
+    const device = cleanDeviceId(options?.device);
     // Includes people who left mid-match, so coming back reclaims their robot.
-    const existing = DEDUPE_BY_IP && ip
-      ? [...this.state.players.values()].find(h => !h.isBot && this.ipOf.get(h.id) === ip)
+    // Without a device id (old client, storage blocked) the player is never merged.
+    const existing = device
+      ? [...this.state.players.values()].find(h => !h.isBot && this.deviceOf.get(h.id) === device)
       : undefined;
-    this.ipOf.set(client.sessionId, ip);
+    if (device) this.deviceOf.set(client.sessionId, device);
     if (existing) {
       this.takeOver(existing, client, options);
       return;
@@ -195,7 +191,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     if (options?.name) p.name = cleanName(options.name);
     this.state.players.delete(oldId);
     this.state.players.set(newId, p);
-    this.ipOf.delete(oldId);
+    this.deviceOf.delete(oldId);
     this.departed.delete(oldId);
     this.game.renameId(oldId, newId);
     if (p.inMatch) this.game.setBot(newId, false);
@@ -227,7 +223,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
   onLeave(client: Client) {
     const p = this.state.players.get(client.sessionId);
     if (!p) {
-      this.ipOf.delete(client.sessionId);
+      this.deviceOf.delete(client.sessionId);
       return;
     }
     if (p.inMatch && this.state.phase !== 'lobby') {
@@ -237,7 +233,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
       this.departed.add(p.id);
     } else {
       this.state.players.delete(p.id);
-      this.ipOf.delete(p.id);
+      this.deviceOf.delete(p.id);
     }
     this.afterDeparture();
   }
@@ -314,7 +310,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     for (const p of [...this.state.players.values()]) {
       if (p.isBot || this.departed.has(p.id)) {
         this.state.players.delete(p.id);
-        this.ipOf.delete(p.id);
+        this.deviceOf.delete(p.id);
         continue;
       }
       p.inMatch = false;
