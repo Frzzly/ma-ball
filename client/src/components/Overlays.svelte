@@ -1,7 +1,7 @@
 <script lang="ts">
   import { matchRatings } from '../lib/ratings';
   import { onMount } from 'svelte';
-  import { RULES, teamColor, type GameEvent, type Mode } from '@maball/shared';
+  import { RULES, TEAM_TEAMS, teamColor, type GameEvent, type Mode } from '@maball/shared';
   import type { Session } from '../lib/session.svelte';
   import { teamName } from '../lib/labels';
   import { sfx } from '../lib/audio';
@@ -40,12 +40,17 @@
       const by = e.own ? 'Own goal' : scorer ? `${scorer.id === session.myId ? 'You' : scorer.name} scored` : 'Goal';
       let rest: string;
       if (v.mode === 'team') {
-        // Lives are goals conceded: Alpha's score is what Bravo has lost.
+        // Lives are goals conceded: Blue's score is what Red has lost.
         const hp = (t: number) => (t === e.team ? e.hp : v.teamHp[t]);
-        rest = `Alpha ${v.maxHp - hp(1)} – ${v.maxHp - hp(0)} Bravo`;
+        rest = `${TEAM_TEAMS[0].name} ${v.maxHp - hp(1)} – ${v.maxHp - hp(0)} ${TEAM_TEAMS[1].name}`;
       } else {
-        if (v.winBy === 'time') rest = `${victim} has conceded ${v.maxHp - e.hp}`;
-        else rest = e.hp > 0 ? `${victim} has ${e.hp} ${e.hp === 1 ? 'life' : 'lives'} left` : `${victim} is out, their goal is now a bumper`;
+        const me = v.players.find(p => p.id === session.myId);
+        const you = !!me?.inMatch && me.team === e.team;
+        const who = you ? 'You' : victim;
+        const has = you ? 'have' : 'has';
+        if (v.winBy === 'time') rest = `${who} ${has} conceded ${v.maxHp - e.hp}`;
+        else rest = e.hp > 0 ? `${who} ${has} ${e.hp} ${e.hp === 1 ? 'life' : 'lives'} left`
+          : you ? 'You are out, your goal is now a bumper' : `${victim} is out, their goal is now a bumper`;
       }
       goal = { title: 'GOAL!', sub: `${by} · ${rest}`, color: teamColor(v.mode as Mode, v.mode === 'team' ? 1 - e.team : e.team) };
       later(() => (goal = null), RULES.GOAL_PAUSE_MS - 100);

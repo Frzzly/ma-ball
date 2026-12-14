@@ -42,6 +42,21 @@
       </div>
     {/each}
   </div>
+{:else if side}
+  <!-- Team Up in a narrow side column (landscape phone): just the score. -->
+  {@const score = [view.maxHp - (view.teamHp[1] ?? view.maxHp), view.maxHp - (view.teamHp[0] ?? view.maxHp)]}
+  <div class="shrink-0 rounded-xl glass px-3 py-2 text-center">
+    <div class="flex items-center justify-between gap-2 font-display text-[13px] font-bold">
+      <span style:color={teamColor(mode, 0)}>{TEAM_TEAMS[0].name}</span>
+      <span style:color={teamColor(mode, 1)}>{TEAM_TEAMS[1].name}</span>
+    </div>
+    <div class="font-display text-[24px] leading-none font-bold tabular">
+      <span style:color={teamColor(mode, 0)}>{score[0]}</span>
+      <span class="mx-1 text-faint">–</span>
+      <span style:color={teamColor(mode, 1)}>{score[1]}</span>
+    </div>
+    <div class="mt-1 text-[10.5px] text-faint">{view.winBy === 'time' ? `${view.target} min match` : `first to ${view.target}`}</div>
+  </div>
 {:else}
   <!-- Team Up: a normal football score. Lives are goals conceded, so score = rival's lost lives. -->
   {@const score = [view.maxHp - (view.teamHp[1] ?? view.maxHp), view.maxHp - (view.teamHp[0] ?? view.maxHp)]}

@@ -9,14 +9,11 @@
     canControl,
     onclose,
     onexit,
-    oneditcontrols,
   }: {
     session: Session;
     canControl: boolean;
     onclose: () => void;
     onexit: () => void;
-    /** Phone controller only: hide this menu and open the pad editor. */
-    oneditcontrols?: () => void;
   } = $props();
 
   const view = $derived(session.view);
@@ -58,11 +55,6 @@
       {:else}
         <Button bind:ref={first} variant="primary" size="lg" block onclick={resume}>
           <Icon name="play" size={16} /> {paused ? 'Resume' : 'Back to game'}
-        </Button>
-      {/if}
-      {#if oneditcontrols}
-        <Button block onclick={oneditcontrols}>
-          <Icon name="gamepad" size={16} /> Edit controller
         </Button>
       {/if}
       <Button block onclick={() => (sound = sfx.toggle())}>
