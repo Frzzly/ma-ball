@@ -154,6 +154,8 @@
     fit();
 
     const offFx = session.onFx(e => {
+      // Phone controllers buzz so players looking at the main screen get ready too.
+      if (controller && (e.k === 'powerSoon' || e.k === 'power')) navigator.vibrate?.(e.k === 'power' ? [60, 40, 60] : 120);
       if (controller) return;
       renderer.fx(e, (session.view?.mode ?? 'ffa') as Mode);
       if (e.k === 'kick') sfx.kick();

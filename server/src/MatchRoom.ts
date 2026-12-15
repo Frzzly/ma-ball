@@ -13,7 +13,7 @@ const DEVICE_ID_RE = /^[0-9a-f]{32}$/;
 
 const PLAYER_FIELDS = [
   'name', 'isBot', 'connected', 'spectator', 'team', 'inMatch', 'side', 'num',
-  'x', 'y', 'r', 'boost', 'frozen', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
+  'x', 'y', 'r', 'boost', 'frozen', 'fx', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
 ] as const;
 
 function cleanDeviceId(raw: unknown): string {
@@ -306,6 +306,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     this.state.phase = 'lobby';
     this.state.pausedBy = '';
     this.state.power = '';
+    this.state.nextPower = '';
     this.state.balls.clear();
     for (const p of [...this.state.players.values()]) {
       if (p.isBot || this.departed.has(p.id)) {
@@ -315,6 +316,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
       }
       p.inMatch = false;
       p.frozen = false;
+      p.fx = 0;
     }
     this.departed.clear();
     // Fix up team picks for people who joined mid-match.
@@ -356,6 +358,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     s.powerTeam = g.powerTeam;
     s.tick = this.tickCount;
     s.eventMs = Math.max(0, Math.round(g.eventMs));
+    s.nextPower = g.nextPower ?? '';
     s.maxHp = g.maxHp;
     s.matchWinner = g.matchWinner;
     syncArray(s.teamHp, g.teamHp);
@@ -373,6 +376,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
       p.num = gp.num;
       p.boost = Math.round(gp.boost);
       p.frozen = gp.frozenMs > 0;
+      p.fx = g.fxOf(gp);
       p.goals = gp.goals;
       p.assists = gp.assists;
       p.saves = gp.saves;

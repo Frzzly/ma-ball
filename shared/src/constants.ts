@@ -88,8 +88,10 @@ export const RULES = {
   GOAL_PAUSE_MS: 1750,
   ROUND_OVER_MS: 5000,
   MATCH_OVER_MS: 20000,
-  EVENT_INTERVAL_MS: 15000,
+  EVENT_INTERVAL_MS: 10000,
   EVENT_DURATION_MS: 5000,
+  /** The next power-up is announced this long before it starts. */
+  EVENT_WARN_MS: 3000,
 } as const;
 
 export const PHYS = {
@@ -102,6 +104,14 @@ export const PHYS = {
   /** Team Up robots: 150 px/s, and boost doubles it. Bots scale from this base too. */
   TEAM_PLAYER_SPEED: 150 / TICK_HZ,
   TEAM_BOOST_MULT: 2,
+  /** Ice Rink: share of the gap to the wanted velocity closed per tick (1 = instant). */
+  ICE_GRIP: 0.03,
+  /** Sticky Ball: ticks after a steal before it can be stolen back. */
+  STICKY_STEAL_CD: 30,
+  /** Sticky Ball: ticks after a release before anyone can grab it again. */
+  STICKY_RELEASE_GHOST: 12,
+  /** Sticky Ball: bots shoot after holding this long. */
+  STICKY_BOT_HOLD_MS: 700,
   BOOST_DRAIN: 1.4,
   BOOST_REGEN: 0.55,
   BOT_SPEED: 0.9,
@@ -192,10 +202,13 @@ export function teamColor(mode: Mode, team: number): string {
   return teamsFor(mode)[team]?.color ?? '#ffffff';
 }
 
-export type PowerType = 'TRIPLE' | 'HYPER' | 'BLINK' | 'GIANT';
+export type PowerType = 'TRIPLE' | 'HYPER' | 'BLINK' | 'GIANT' | 'STICKY' | 'PHASE' | 'MIRROR' | 'ICE';
 
-/** `path` is a 24×24 stroke icon (rendered in the UI); `icon` is a text fallback. */
-export const POWERUPS: Record<PowerType, { label: string; icon: string; color: string; desc: string; path: string }> = {
+/**
+ * `path` is a 24×24 stroke icon (rendered in the UI); `icon` is a text fallback.
+ * `rivals`: the power hits the teams that don't own it (the owner team is immune).
+ */
+export const POWERUPS: Record<PowerType, { label: string; icon: string; color: string; desc: string; path: string; rivals?: boolean }> = {
   TRIPLE: {
     label: 'Triple Ball', icon: '⚡', color: '#F472B6', desc: 'The ball splits into three. Any of them can score.',
     path: 'M16 7a4 4 0 1 1-8 0a4 4 0 1 1 8 0M11 16.5a4 4 0 1 1-8 0a4 4 0 1 1 8 0M21 16.5a4 4 0 1 1-8 0a4 4 0 1 1 8 0',
@@ -211,6 +224,22 @@ export const POWERUPS: Record<PowerType, { label: string; icon: string; color: s
   GIANT: {
     label: 'Big Ball', icon: '🔮', color: '#FB923C', desc: 'The ball doubles in size: easier to hit, harder to block.',
     path: 'M17 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0M3 8V3h5M21 8V3h-5M3 16v5h5M21 16v5h-5',
+  },
+  STICKY: {
+    label: 'Sticky Ball', icon: '🧲', color: '#FACC15', desc: 'The ball sticks to whoever touches it. Steal it by touching the ball; turbo shoots.',
+    path: 'M6 4v8a6 6 0 0 0 12 0V4h-4v8a2 2 0 0 1-4 0V4zM6 8h4M14 8h4',
+  },
+  PHASE: {
+    label: 'Phase Shift', icon: '🌀', color: '#2DD4BF', desc: 'Robots pass through each other. The ball still hits them.',
+    path: 'M14 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0M20 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0',
+  },
+  MIRROR: {
+    label: 'Mirror Controls', icon: '🔄', color: '#E879F9', desc: 'Rival controls are reversed: up is down, left is right.', rivals: true,
+    path: 'M4 8h13l-3-3M20 16H7l3 3',
+  },
+  ICE: {
+    label: 'Ice Rink', icon: '❄️', color: '#7DD3FC', desc: 'Rivals slide like on ice: slow to start, slow to stop.', rivals: true,
+    path: 'M12 2v20M4 7l16 10M4 17l16-10M9 3l3 3 3-3M9 21l3-3 3 3',
   },
 };
 export const POWER_TYPES = Object.keys(POWERUPS) as PowerType[];

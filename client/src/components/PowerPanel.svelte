@@ -11,6 +11,8 @@
   const owner = $derived(view.powerTeam >= 0 ? teamName(view, view.powerTeam) : '');
   const left = $derived(Math.ceil(view.powerMs / 1000));
   const next = $derived(Math.ceil(view.eventMs / 1000));
+  /** Announced next power (the last EVENT_WARN_MS before it starts). */
+  const soon = $derived(!active && view.nextPower && view.eventMs <= RULES.EVENT_WARN_MS ? POWERUPS[view.nextPower as PowerType] : null);
   const progress = $derived(
     active ? view.powerMs / RULES.EVENT_DURATION_MS : 1 - view.eventMs / RULES.EVENT_INTERVAL_MS,
   );
@@ -29,7 +31,12 @@
         {@render symbol(def, 16)}
         <span class="truncate" style:color={def.color}>{def.label}</span>
       {:else}
-        <span class="text-xs text-muted">Next power-up</span>
+        {#if soon}
+          {@render symbol(soon, 16)}
+          <span class="truncate" style:color={soon.color}>{soon.label}</span>
+        {:else}
+          <span class="text-xs text-muted">Next power-up</span>
+        {/if}
       {/if}
       <span class="ml-auto" class:text-accent={!def && next <= 3}>{def ? left : next}s</span>
     </div>
@@ -53,7 +60,11 @@
       </div>
     {:else}
       <div class="flex items-center justify-between text-muted">
-        <span>Next power-up</span>
+        {#if soon}
+          <span class="flex items-center gap-2 font-display font-bold" style:color={soon.color}>{@render symbol(soon, 18)} {soon.label} incoming</span>
+        {:else}
+          <span>Next power-up</span>
+        {/if}
         <span class="font-display font-semibold tabular {next <= 3 ? 'text-accent' : 'text-text'}">{next}s</span>
       </div>
     {/if}
@@ -85,6 +96,12 @@
           <span class="font-display text-[15px] font-semibold tabular">{left}s</span>
         </div>
       {:else}
+        {#if soon}
+          <div class="mt-2 flex items-center gap-2.5 animate-pop">
+            {@render symbol(soon, 24)}
+            <span class="font-display text-[18px] leading-tight font-bold" style:color={soon.color}>{soon.label}</span>
+          </div>
+        {/if}
         <div class="mt-1 flex items-baseline gap-1.5">
           <span class="font-display text-[34px] leading-none font-bold tabular {next <= 3 ? 'text-accent' : 'text-text'}">{next}</span>
           <span class="text-[13px] text-muted">seconds</span>
@@ -92,7 +109,7 @@
         <div class="mt-3 h-1.5 overflow-hidden rounded-full bg-raised">
           <div class="h-full rounded-full bg-accent transition-[width] duration-100" style:width="{Math.max(0, progress) * 100}%"></div>
         </div>
-        <p class="mt-2 text-[12px] text-faint">A random power goes to the team that touched the ball last.</p>
+        <p class="mt-2 text-[12px] text-faint">A random power goes to the team that touched the ball last. Mirror and Ice hit the other teams.</p>
       {/if}
     </section>
 

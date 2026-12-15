@@ -22,6 +22,8 @@ export interface PlayerView {
   r: number;
   boost: number;
   frozen: boolean;
+  /** Power-up effects on this robot (FX_* flags from game.ts). */
+  fx: number;
   goals: number;
   assists: number;
   saves: number;
@@ -51,6 +53,8 @@ export interface MatchView {
   /** Server simulation tick of this state (for client extrapolation). */
   tick: number;
   eventMs: number;
+  /** Announced next power-up ('' until EVENT_WARN_MS before it starts). */
+  nextPower: string;
   maxHp: number;
   teamHp: number[];
   teamWins: number[];

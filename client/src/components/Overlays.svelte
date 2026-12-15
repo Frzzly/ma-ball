@@ -1,7 +1,7 @@
 <script lang="ts">
   import { matchRatings } from '../lib/ratings';
   import { onMount } from 'svelte';
-  import { RULES, TEAM_TEAMS, teamColor, type GameEvent, type Mode } from '@maball/shared';
+  import { POWERUPS, RULES, TEAM_TEAMS, teamColor, type GameEvent, type Mode, type PowerType } from '@maball/shared';
   import type { Session } from '../lib/session.svelte';
   import { teamName } from '../lib/labels';
   import { sfx } from '../lib/audio';
@@ -25,6 +25,23 @@
     if (count > 0 && count !== lastCount && count <= 3) sfx.tick();
     lastCount = count;
   });
+
+  /** Announced power-up: shown big for the last EVENT_WARN_MS so players can get ready. */
+  const soon = $derived.by(() => {
+    if (!view || view.phase !== 'playing' || view.power || !view.nextPower) return null;
+    if (view.eventMs <= 0 || view.eventMs > RULES.EVENT_WARN_MS) return null;
+    const def = POWERUPS[view.nextPower as PowerType];
+    return def ? { def, n: Math.ceil(view.eventMs / 1000) } : null;
+  });
+  let lastWarn = 0;
+  $effect(() => {
+    const n = soon?.n ?? 0;
+    if (n > 0 && n !== lastWarn) sfx.warn(n);
+    lastWarn = n;
+  });
+
+  /** Banner for the power that just started. */
+  let started = $state<{ label: string; sub: string; color: string; path: string } | null>(null);
 
   const timers: ReturnType<typeof setTimeout>[] = [];
   function later(fn: () => void, ms: number) {
@@ -62,6 +79,16 @@
       later(() => (toast = null), 1800);
     } else if (e.k === 'round') {
       roundWinner = e.winner;
+    } else if (e.k === 'power') {
+      const def = POWERUPS[e.type];
+      const me = v.players.find(p => p.id === session.myId && p.inMatch);
+      let sub = def.desc;
+      if (def.rivals && me) {
+        sub = me.team === e.team ? `You're immune · ${teamName(v, e.team)} owns it`
+          : e.type === 'MIRROR' ? 'Your controls are reversed!' : "You're on ice!";
+      } else if (def.rivals) sub = `For ${teamName(v, e.team)}`;
+      started = { label: def.label, sub, color: def.color, path: def.path };
+      later(() => (started = null), 1900);
     } else if (e.k === 'go') {
       go = true;
       later(() => (go = false), 650);
@@ -128,6 +155,40 @@
   {:else if go}
     <div class="font-display text-[clamp(48px,16%,110px)] leading-none font-bold text-accent animate-pop [text-shadow:0_4px_24px_rgba(0,0,0,0.6)]">
       GO!
+    </div>
+  {/if}
+
+  {#if soon}
+    {@const c = soon.def.color}
+    <div class="warn-edge absolute inset-0" style:--c={c}></div>
+    <div class="absolute top-[8%] left-1/2 flex w-[min(92%,420px)] -translate-x-1/2 flex-col items-center text-center">
+      <p class="rounded-full border bg-bg/90 px-3 py-1 text-[11px] font-bold tracking-[0.2em] uppercase animate-pop" style:border-color={c} style:color={c}>
+        Power-up incoming
+      </p>
+      <div class="mt-2 flex w-full items-center gap-3 rounded-2xl border-2 bg-bg/90 px-4 py-2.5 shadow-[0_8px_32px_rgba(0,0,0,0.5)] animate-pop" style:border-color={c}>
+        <svg class="shrink-0" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke={c} stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d={soon.def.path} />
+        </svg>
+        <div class="min-w-0 flex-1 text-left">
+          <div class="font-display text-[22px] leading-tight font-bold" style:color={c}>{soon.def.label}</div>
+          <div class="text-[12px] leading-snug text-muted">{soon.def.desc}</div>
+        </div>
+        {#key soon.n}
+          <div class="font-display text-[44px] leading-none font-bold tabular animate-pop" style:color={c}>{soon.n}</div>
+        {/key}
+      </div>
+    </div>
+  {/if}
+
+  {#if started}
+    <div class="absolute top-[8%] left-1/2 flex w-[min(92%,420px)] -translate-x-1/2 items-center gap-3 rounded-2xl border-2 bg-bg/90 px-4 py-2.5 animate-pop" style:border-color={started.color}>
+      <svg class="shrink-0" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke={started.color} stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d={started.path} />
+      </svg>
+      <div class="min-w-0 text-left">
+        <div class="font-display text-[22px] leading-tight font-bold tracking-wide uppercase" style:color={started.color}>{started.label}!</div>
+        <div class="text-[13px] font-semibold text-text">{started.sub}</div>
+      </div>
     </div>
   {/if}
 
@@ -221,3 +282,18 @@
     </div>
   {/if}
 </div>
+
+<style>
+  /* Pulsing coloured edge round the arena while a power-up is announced. */
+  .warn-edge {
+    box-shadow: inset 0 0 0 3px var(--c), inset 0 0 48px var(--c);
+    animation: warn 0.5s ease-in-out infinite alternate;
+  }
+  @keyframes warn {
+    from { opacity: 0.25; }
+    to { opacity: 0.9; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .warn-edge { animation: none; opacity: 0.6; }
+  }
+</style>

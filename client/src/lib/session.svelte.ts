@@ -1,6 +1,6 @@
 import { Client, type Room } from '@colyseus/sdk';
 import {
-  ARENAS, DEFAULT_BOTS, DEFAULT_RULES, MAX_TEAM_SIZE, TARGET_MAX, TARGET_MIN, EMPTY_INPUT, type MatchRules, Game, TICK_MS, applyHumanInput, buildRoster, clampToArena, pushOut, sideLimits,
+  ARENAS, DEFAULT_BOTS, DEFAULT_RULES, MAX_TEAM_SIZE, TARGET_MAX, TARGET_MIN, EMPTY_INPUT, FX_ICE, type MatchRules, Game, TICK_MS, applyHumanInput, buildRoster, clampToArena, pushOut, sideLimits,
   type BallView, type GameEvent, type Input, type MatchView, type Mode, type PlayerView,
 } from '@maball/shared';
 import { readInput } from './input';
@@ -24,7 +24,7 @@ const UI_REFRESH_MS = 100;
 
 const PLAYER_FIELDS = [
   'id', 'name', 'isBot', 'connected', 'spectator', 'team', 'inMatch', 'side', 'num',
-  'x', 'y', 'r', 'boost', 'frozen', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
+  'x', 'y', 'r', 'boost', 'frozen', 'fx', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
 ] as const;
 
 function copyPlayer(p: any): PlayerView {
@@ -46,6 +46,7 @@ function scalarView(s: any): Omit<MatchView, 'players' | 'balls'> {
     powerTeam: s.powerTeam ?? -1,
     tick: s.tick ?? 0,
     eventMs: s.eventMs,
+    nextPower: s.nextPower ?? '',
     maxHp: s.maxHp,
     teamHp: Array.from(s.teamHp ?? []),
     teamWins: Array.from(s.teamWins ?? []),
@@ -201,7 +202,7 @@ export class OnlineSession extends Session {
       const tmp = { x: me.x, y: me.y, r: me.r, vx: 0, vy: 0, boost: me.boost, input: EMPTY_INPUT };
       for (const h of this.history) {
         tmp.input = h.input;
-        applyHumanInput(tmp, this.mode());
+        applyHumanInput(tmp, this.mode(), me.fx ?? 0);
         tmp.x += tmp.vx;
         tmp.y += tmp.vy;
         clampToArena(A, tmp, lim);
@@ -227,7 +228,8 @@ export class OnlineSession extends Session {
     const input = readInput();
     this.seq++;
 
-    const canPredict = !!me && me.inMatch && s.phase === 'playing' && !me.frozen;
+    // Ice Rink keeps momentum the client can't see, so a sliding robot follows the server.
+    const canPredict = !!me && me.inMatch && s.phase === 'playing' && !me.frozen && !((me.fx ?? 0) & FX_ICE);
     if (canPredict) {
       const A = this.arena();
       const lim = this.limits();
@@ -241,14 +243,14 @@ export class OnlineSession extends Session {
       }
       this.pred.r = me.r;
       this.pred.input = input;
-      applyHumanInput(this.pred, this.mode());
+      applyHumanInput(this.pred, this.mode(), me.fx ?? 0);
       this.pred.x += this.pred.vx + this.corr.x * 0.25;
       this.pred.y += this.pred.vy + this.corr.y * 0.25;
       this.corr.x *= 0.75;
       this.corr.y *= 0.75;
       clampToArena(A, this.pred, lim);
-      // Robots are solid: don't let the predicted robot slide through anyone.
-      if (this.last) {
+      // Robots are solid (except in Phase Shift): don't let the predicted robot slide through anyone.
+      if (this.last && s.power !== 'PHASE') {
         for (const [id, o] of this.last.p) if (id !== this.myId) pushOut(this.pred, o);
         clampToArena(A, this.pred, lim);
       }
@@ -420,6 +422,7 @@ export class OfflineSession extends Session {
       r: p.r,
       boost: Math.round(p.boost),
       frozen: p.frozenMs > 0,
+      fx: this.game.fxOf(p),
       goals: p.goals,
       assists: p.assists,
       saves: p.saves,
@@ -443,6 +446,7 @@ export class OfflineSession extends Session {
       powerTeam: g.powerTeam,
       tick: 0,
       eventMs: Math.max(0, g.eventMs),
+      nextPower: g.nextPower ?? '',
       maxHp: g.maxHp,
       teamHp: [...g.teamHp],
       teamWins: [...g.teamWins],
@@ -477,5 +481,5 @@ export class OfflineSession extends Session {
 
 const EMPTY_ME: PlayerView = {
   id: 'me', name: '', isBot: false, connected: true, spectator: false, team: 0, inMatch: false,
-  side: 0, num: 1, x: 0, y: 0, r: 21, boost: 100, frozen: false, goals: 0, assists: 0, saves: 0, ownGoals: 0, ack: 0, order: 0,
+  side: 0, num: 1, x: 0, y: 0, r: 21, boost: 100, frozen: false, fx: 0, goals: 0, assists: 0, saves: 0, ownGoals: 0, ack: 0, order: 0,
 };

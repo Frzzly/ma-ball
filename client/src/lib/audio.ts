@@ -50,8 +50,18 @@ class Sfx {
     this.tone(115, 'sine', 0.07, 0.08);
   }
   bumper() { this.tone(280, 'sawtooth', 0.14, 0.18); this.tone(560, 'sine', 0.12, 0.16, 0.04); }
-  power() { this.tone(520, 'sine', 0.1, 0.16); this.tone(780, 'sine', 0.18, 0.18, 0.09); }
+  power() {
+    this.tone(520, 'sine', 0.1, 0.16);
+    this.tone(780, 'sine', 0.18, 0.18, 0.09);
+    this.tone(1040, 'triangle', 0.3, 0.16, 0.2);
+  }
   tick() { this.tone(660, 'square', 0.08, 0.06); }
+  /** Power-up announcement countdown: rising alarm beeps, the last one higher. */
+  warn(n: number) {
+    const f = n <= 1 ? 1175 : 880;
+    this.tone(f, 'square', 0.09, 0.09);
+    this.tone(f * 1.26, 'square', 0.09, 0.09, 0.1);
+  }
   go() { this.tone(990, 'square', 0.22, 0.08); }
   goal() {
     this.tone(330, 'square', 0.14, 0.12);

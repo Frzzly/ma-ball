@@ -1,5 +1,5 @@
 import {
-  ARENAS, POWERUPS, quadrantSides, sideLimits, sideOwner, teamColor,
+  ARENAS, FX_ICE, FX_MIRROR, POWERUPS, quadrantSides, sideLimits, sideOwner, teamColor,
   type Limits,
   type ArenaDef, type GameEvent, type Mode, type PowerType, type Side,
 } from '@maball/shared';
@@ -216,7 +216,10 @@ export class Renderer {
   fx(e: GameEvent, mode: Mode) {
     if (e.k === 'kick') this.burst(e.x, e.y, teamColor(mode, e.team), 8);
     else if (e.k === 'bumper') this.burst(e.x, e.y, '#f87171', 16);
-    else if (e.k === 'power') this.burst(e.x, e.y, POWERUPS[e.type].color, 30);
+    else if (e.k === 'power') {
+      this.burst(e.x, e.y, POWERUPS[e.type].color, 60);
+      this.shake = Math.max(this.shake, 5);
+    }
     else if (e.k === 'goal') {
       const [x, y, w, h] = pocket(ARENAS[mode], e.side);
       this.burst(x + w / 2, y + h / 2, e.own ? '#ffffff' : teamColor(mode, e.team), 45);
@@ -267,7 +270,15 @@ export class Renderer {
     if (frame && live) {
       this.balls(frame, v!.power as PowerType | '', now);
       const alive = frame.players.filter(p => (v!.teamHp[p.team] ?? 0) > 0);
-      for (const p of alive) this.robot(p, now);
+      const power = v!.power as PowerType | '';
+      for (const p of alive) {
+        ctx.save();
+        // Phase Shift: robots turn see-through, they pass through each other.
+        if (power === 'PHASE') ctx.globalAlpha = 0.45 + 0.12 * Math.sin(now / 140);
+        this.robot(p, now);
+        ctx.restore();
+        this.robotFx(p, now, power, frame.balls);
+      }
     }
 
     for (let i = this.particles.length - 1; i >= 0; i--) {
@@ -429,6 +440,54 @@ export class Renderer {
       ctx.fill();
       ctx.restore();
     });
+  }
+
+  /** Power-up markers on a robot: reversed controls, ice, Sticky Ball holder. */
+  private robotFx(p: FramePlayer, now: number, power: PowerType | '', balls: Frame['balls']) {
+    const ctx = this.ctx;
+    const fx = p.fx ?? 0;
+    ctx.save();
+    if (fx & FX_MIRROR) {
+      ctx.translate(p.x, p.y);
+      ctx.rotate(-now / 260);
+      ctx.setLineDash([5, 5]);
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = POWERUPS.MIRROR.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.r + 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (const a of [0, Math.PI]) {
+        const x = Math.cos(a) * (p.r + 5), y = Math.sin(a) * (p.r + 5);
+        ctx.beginPath();
+        ctx.moveTo(x, y - 5);
+        ctx.lineTo(x + (a ? -5 : 5), y + 2);
+        ctx.lineTo(x - (a ? -5 : 5), y + 2);
+        ctx.closePath();
+        ctx.fillStyle = POWERUPS.MIRROR.color;
+        ctx.fill();
+      }
+    }
+    if (fx & FX_ICE) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r + 4, 0, Math.PI * 2);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = POWERUPS.ICE.color;
+      ctx.shadowColor = POWERUPS.ICE.color;
+      ctx.shadowBlur = 12;
+      ctx.globalAlpha = 0.75 + 0.25 * Math.sin(now / 180);
+      ctx.stroke();
+    }
+    if (power === 'STICKY' && balls.some(b => Math.hypot(b.x - p.x, b.y - p.y) < p.r + b.r + 4)) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r + 6, 0, Math.PI * 2);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = POWERUPS.STICKY.color;
+      ctx.shadowColor = POWERUPS.STICKY.color;
+      ctx.shadowBlur = 16;
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private robot(p: FramePlayer, now: number) {
