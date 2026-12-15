@@ -162,8 +162,12 @@ export class OnlineSession extends Session {
     }
   }
 
+  private mode() {
+    return ((this.room?.state as any)?.mode ?? 'ffa') as Mode;
+  }
+
   private arena() {
-    return ARENAS[((this.room?.state as any)?.mode ?? 'ffa') as Mode];
+    return ARENAS[this.mode()];
   }
 
   /** Wall distances per side, with dead 1-vs-all goals pulled in (matches the server). */
@@ -197,7 +201,7 @@ export class OnlineSession extends Session {
       const tmp = { x: me.x, y: me.y, r: me.r, vx: 0, vy: 0, boost: me.boost, input: EMPTY_INPUT };
       for (const h of this.history) {
         tmp.input = h.input;
-        applyHumanInput(tmp);
+        applyHumanInput(tmp, this.mode());
         tmp.x += tmp.vx;
         tmp.y += tmp.vy;
         clampToArena(A, tmp, lim);
@@ -237,7 +241,7 @@ export class OnlineSession extends Session {
       }
       this.pred.r = me.r;
       this.pred.input = input;
-      applyHumanInput(this.pred);
+      applyHumanInput(this.pred, this.mode());
       this.pred.x += this.pred.vx + this.corr.x * 0.25;
       this.pred.y += this.pred.vy + this.corr.y * 0.25;
       this.corr.x *= 0.75;

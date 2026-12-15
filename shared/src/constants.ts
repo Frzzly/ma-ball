@@ -99,6 +99,9 @@ export const PHYS = {
   ROBOT_R: 17,
   ROBOT_R_CROWD: 15.5,
   BOOST_MULT: 1.55,
+  /** Team Up robots: 150 px/s, and boost doubles it. Bots scale from this base too. */
+  TEAM_PLAYER_SPEED: 150 / TICK_HZ,
+  TEAM_BOOST_MULT: 2,
   BOOST_DRAIN: 1.4,
   BOOST_REGEN: 0.55,
   BOT_SPEED: 0.9,

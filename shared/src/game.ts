@@ -116,12 +116,18 @@ export function clampToArena(a: ArenaDef, p: { x: number; y: number; r: number }
   }
 }
 
+/** Robot top speed (px/tick) without boost, per mode. */
+export function playerSpeed(mode: Mode) {
+  return mode === 'team' ? PHYS.TEAM_PLAYER_SPEED : PHYS.PLAYER_SPEED;
+}
+
 /** Velocity a human robot gets from its input. Mutates boost. Shared with prediction. */
-export function applyHumanInput(p: { vx: number; vy: number; boost: number; input: Input }) {
+export function applyHumanInput(p: { vx: number; vy: number; boost: number; input: Input }, mode: Mode) {
   const { x, y, boost } = p.input;
   const moving = x !== 0 || y !== 0;
   const boosting = boost && p.boost > 5;
-  const speed = PHYS.PLAYER_SPEED * (boosting ? PHYS.BOOST_MULT : 1);
+  const mult = mode === 'team' ? PHYS.TEAM_BOOST_MULT : PHYS.BOOST_MULT;
+  const speed = playerSpeed(mode) * (boosting ? mult : 1);
   if (boosting && moving) p.boost = Math.max(0, p.boost - PHYS.BOOST_DRAIN);
   else p.boost = Math.min(100, p.boost + PHYS.BOOST_REGEN);
   p.vx = x * speed;
@@ -461,7 +467,7 @@ export class Game {
         continue;
       }
       if (p.isBot) this.botThink(p);
-      else applyHumanInput(p);
+      else applyHumanInput(p, this.mode);
     }
 
     for (const p of alive) {
@@ -502,7 +508,7 @@ export class Game {
         if (b.ghost > 0) continue;
         if (d < b.r + p.r) {
           touching.add(b);
-          const powerHit = Math.hypot(p.vx, p.vy) > PHYS.PLAYER_SPEED * 1.1;
+          const powerHit = Math.hypot(p.vx, p.vy) > playerSpeed(this.mode) * 1.1;
           const force = hyper ? PHYS.KICK_HYPER : powerHit ? PHYS.KICK_POWER : PHYS.KICK;
           if (b.saveCd <= 0 && this.isSave(p, b)) {
             p.saves++;
@@ -791,7 +797,7 @@ export class Game {
     const d = Math.hypot(dx, dy);
     // Team Up keepers are a touch slower so long shots can beat them.
     // 1-vs-all bots hustle a bit more when they go forward.
-    const speed = PHYS.PLAYER_SPEED * PHYS.BOT_SPEED
+    const speed = playerSpeed(this.mode) * PHYS.BOT_SPEED
       * (!ffa && p.role === 'keeper' ? 0.75 : ffa && plan === 'chase' ? 1.1 : 1);
     // Ease into position and limit acceleration, including sudden reversals.
     const scale = d < 1 ? 0 : speed / Math.max(18, d);
