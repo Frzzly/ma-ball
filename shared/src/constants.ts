@@ -149,7 +149,8 @@ export const PHYS = {
   TURN_RATE: 0.22,
   BOOST_DRAIN: 1.4,
   BOOST_REGEN: 0.55,
-  BOT_SPEED: 0.9,
+  /** Bots move at one constant pace in every mode and role (no boost, no momentum). */
+  BOT_SPEED: 180 / TICK_HZ,
   BALL_R: 11,
   BALL_R_GIANT: 22,
   /** Ball speeds are px/tick (+30 px/s = +0.5 on 2026-12-15). Hyper Ball keeps its own pace. */

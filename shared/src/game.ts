@@ -958,10 +958,8 @@ export class Game {
     if (fx & FX_MIRROR) { tx = 2 * p.x - tx; ty = 2 * p.y - ty; }
     const dx = tx - p.x, dy = ty - p.y;
     const d = Math.hypot(dx, dy);
-    // Team Up keepers are a touch slower so long shots can beat them.
-    // 1-vs-all bots hustle a bit more when they go forward.
-    const speed = playerSpeed(this.mode) * PHYS.BOT_SPEED
-      * (!ffa && p.role === 'keeper' ? 0.75 : ffa && plan === 'chase' ? 1.1 : 1);
+    // Every bot travels at the same constant pace, keepers and chasers alike.
+    const speed = PHYS.BOT_SPEED;
     // Ease into position and limit acceleration, including sudden reversals.
     const scale = d < 1 ? 0 : speed / Math.max(18, d);
     const ax = dx * scale - p.vx, ay = dy * scale - p.vy;
