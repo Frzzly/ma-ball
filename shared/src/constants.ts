@@ -114,10 +114,6 @@ export const PHYS = {
   HYPER_SPEED: 11.8,
   /** Ball speed off a bumper (dead 1-vs-all goal line); Hyper Ball adds 25%. */
   BUMPER_SPEED: 7.0,
-  /** Team Up (outside Hyper Ball): the ball rolls at a constant 150 px/s... */
-  TEAM_BALL_SPEED: 150 / TICK_HZ,
-  /** ...and a boosted hit doubles that until the next unboosted touch. */
-  TEAM_BALL_BOOST_MULT: 2,
 } as const;
 
 export const SIDE_NAMES = ['bottom', 'left', 'top', 'right'] as const;

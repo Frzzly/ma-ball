@@ -47,8 +47,6 @@ export interface SimBall {
   saveCd: number;
   /** Ticks during which robots can't touch the ball (after a stall drop). */
   ghost: number;
-  /** Team Up: last hit was boosted, so the ball runs at TEAM_BALL_BOOST_MULT × speed. */
-  boosted: boolean;
 }
 
 export type GameEvent =
@@ -341,7 +339,7 @@ export class Game {
     const ang = this.mode === 'team'
       ? (Math.random() < 0.5 ? 0 : Math.PI) + (Math.random() - 0.5) * 0.9
       : Math.random() * Math.PI * 2;
-    this.balls = [this.newBall(A.CX, A.CY, ang, this.mode === 'team' ? PHYS.TEAM_BALL_SPEED : PHYS.BALL_START_SPEED)];
+    this.balls = [this.newBall(A.CX, A.CY, ang, PHYS.BALL_START_SPEED)];
 
     const bySide = new Map<Side, SimPlayer[]>();
     for (const p of this.players) {
@@ -378,7 +376,7 @@ export class Game {
   }
 
   private newBall(x: number, y: number, angle: number, speed: number): SimBall {
-    return { x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, r: PHYS.BALL_R, lastTouch: null, prevTouch: null, saveCd: 0, ghost: 0, boosted: false };
+    return { x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, r: PHYS.BALL_R, lastTouch: null, prevTouch: null, saveCd: 0, ghost: 0 };
   }
 
   step() {
@@ -512,7 +510,6 @@ export class Game {
           }
           b.vx = Math.cos(ang) * force + p.vx * 0.4;
           b.vy = Math.sin(ang) * force + p.vy * 0.4;
-          b.boosted = powerHit;
           if (b.lastTouch !== p.id) b.prevTouch = b.lastTouch;
           b.lastTouch = p.id;
           const overlap = b.r + p.r - d;
@@ -530,7 +527,6 @@ export class Game {
 
     const minSpeed = hyper ? 9.5 : PHYS.BALL_MIN_SPEED;
     const friction = hyper ? 0.998 : PHYS.BALL_FRICTION;
-    const fixedSpeed = this.mode === 'team' && !hyper;
     for (const b of this.balls) {
       // Sub-step fast balls so they can't skip through a robot or wall in one tick.
       const sp0 = Math.hypot(b.vx, b.vy);
@@ -543,14 +539,7 @@ export class Game {
       b.vx *= friction;
       b.vy *= friction;
       const sp = Math.hypot(b.vx, b.vy);
-      if (fixedSpeed) {
-        // Team Up: constant pace; the kick only picks the direction.
-        const want = PHYS.TEAM_BALL_SPEED * (b.boosted ? PHYS.TEAM_BALL_BOOST_MULT : 1);
-        if (sp > 0.01) {
-          b.vx *= want / sp;
-          b.vy *= want / sp;
-        }
-      } else if (sp < minSpeed && sp > 0.01) {
+      if (sp < minSpeed && sp > 0.01) {
         b.vx *= minSpeed / sp;
         b.vy *= minSpeed / sp;
       }
@@ -586,7 +575,6 @@ export class Game {
     b.vx = Math.cos(ang) * 11;
     b.vy = Math.sin(ang) * 11;
     b.lastTouch = b.prevTouch = null;
-    b.boosted = false;
     b.ghost = 18;
     this.events.push({ k: 'bumper', x: b.x, y: b.y, side: 0 });
   }
