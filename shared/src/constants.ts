@@ -139,9 +139,15 @@ export const PHYS = {
   STICKY_RELEASE_GHOST: 12,
   /** Sticky Ball: turbo tapped shorter than this passes (KICK); held longer is a power shot. */
   STICKY_TAP_MS: 250,
-  /** Sticky Ball: a power shot is fully charged (KICK_POWER × STICKY_CHARGE_MULT) after this. */
+  /**
+   * Sticky Ball: holding turbo charges the shot from KICK (slow) up to STICKY_SHOT_MAX
+   * (very fast, 960 px/s), full after STICKY_CHARGE_MS.
+   */
   STICKY_CHARGE_MS: 1000,
-  STICKY_CHARGE_MULT: 1.3,
+  STICKY_SHOT_MAX: 16,
+  /** Sticky Ball: charge level of bot shots and long bot passes (bots keep their old pace). */
+  STICKY_BOT_SHOT: 0.5,
+  STICKY_BOT_LONG_PASS: 0.3,
   /** Sticky Ball: bots shoot within this range of the goal, or after holding STICKY_BOT_HOLD_MS. */
   STICKY_BOT_RANGE: 360,
   STICKY_BOT_HOLD_MS: 1800,

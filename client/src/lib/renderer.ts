@@ -481,17 +481,7 @@ export class Renderer {
       ctx.globalAlpha = 0.75 + 0.25 * Math.sin(now / 180);
       ctx.stroke();
     }
-    if (fx & FX_CHARGE) {
-      // Charging a Sticky Ball power shot: a fast-pulsing double ring.
-      const pulse = 0.5 + 0.5 * Math.sin(now / 45);
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r + 7 + pulse * 5, 0, Math.PI * 2);
-      ctx.lineWidth = 2 + pulse * 2;
-      ctx.strokeStyle = '#ffffff';
-      ctx.shadowColor = POWERUPS.STICKY.color;
-      ctx.shadowBlur = 20;
-      ctx.stroke();
-    }
+    if ((fx & FX_CHARGE) || p.charge > 0) this.chargeBar(p, now);
     if (sticky && balls.some(b => Math.hypot(b.x - p.x, b.y - p.y) < p.r + b.r + 4)) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r + 6, 0, Math.PI * 2);
@@ -502,6 +492,38 @@ export class Renderer {
       ctx.stroke();
     }
     ctx.restore();
+  }
+
+  /**
+   * Sticky Ball power shot charge: a bar above the robot filling green (slow) -> yellow -> red
+   * (very fast). Drawn upright so it reads the same on a rotated pitch.
+   */
+  private chargeBar(p: FramePlayer, now: number) {
+    const ctx = this.ctx;
+    const k = Math.max(0, Math.min(1, (p.charge ?? 0) / 100));
+    const w = 44, h = 7;
+    this.upright(p.x, p.y, () => {
+      const y = -(p.r + 18);
+      ctx.fillStyle = 'rgba(8,11,16,0.85)';
+      ctx.fillRect(-w / 2 - 2, y - 2, w + 4, h + 4);
+      const grad = ctx.createLinearGradient(-w / 2, 0, w / 2, 0);
+      grad.addColorStop(0, '#3be38a');
+      grad.addColorStop(0.55, '#facc15');
+      grad.addColorStop(1, '#ef4444');
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-w / 2, y, w * k, h);
+      ctx.clip();
+      ctx.fillStyle = grad;
+      ctx.fillRect(-w / 2, y, w, h);
+      ctx.restore();
+      if (k >= 1) {
+        // Full power: the frame flashes.
+        ctx.strokeStyle = (now / 90) % 2 < 1 ? '#ffffff' : '#ef4444';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(-w / 2 - 2, y - 2, w + 4, h + 4);
+      }
+    });
   }
 
   private robot(p: FramePlayer, now: number) {

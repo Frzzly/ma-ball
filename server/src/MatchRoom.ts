@@ -1,6 +1,6 @@
 import { Room, ServerError, type Client } from '@colyseus/core';
 import {
-  DEFAULT_BOTS, DEFAULT_RULES, Game, MAX_TEAM_SIZE, MODES, TARGET_MAX, TARGET_MIN, TICK_MS, buildRoster, sanitizeInput,
+  DEFAULT_BOTS, DEFAULT_RULES, Game, MAX_TEAM_SIZE, MODES, TARGET_MAX, TARGET_MIN, TICK_MS, buildRoster, chargeLevel, sanitizeInput,
   type GameEvent, type InputMsg, type Mode,
 } from '@maball/shared';
 import { BallS, MatchS, PlayerS } from './schema.ts';
@@ -13,7 +13,7 @@ const DEVICE_ID_RE = /^[0-9a-f]{32}$/;
 
 const PLAYER_FIELDS = [
   'name', 'isBot', 'connected', 'spectator', 'team', 'inMatch', 'side', 'num',
-  'x', 'y', 'vx', 'vy', 'r', 'boost', 'frozen', 'fx', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
+  'x', 'y', 'vx', 'vy', 'r', 'boost', 'frozen', 'fx', 'charge', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
 ] as const;
 
 function cleanDeviceId(raw: unknown): string {
@@ -319,6 +319,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
       p.inMatch = false;
       p.frozen = false;
       p.fx = 0;
+      p.charge = 0;
     }
     this.departed.clear();
     // Fix up team picks for people who joined mid-match.
@@ -381,6 +382,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
       p.boost = Math.round(gp.boost);
       p.frozen = gp.frozenMs > 0;
       p.fx = g.fxOf(gp);
+      p.charge = gp.chargeMs >= 0 ? Math.round(chargeLevel(gp.chargeMs) * 100) : 0;
       p.goals = gp.goals;
       p.assists = gp.assists;
       p.saves = gp.saves;

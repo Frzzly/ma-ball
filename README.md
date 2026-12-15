@@ -14,7 +14,7 @@ Latihan offline berjalan terpisah.
 - Ronde 3 menit, 3 ronde per pertandingan. Kalau waktu habis dan nyawa seri, lanjut sudden death (maks 90 detik).
 - Kursi kosong diisi bot. Yang masuk saat pertandingan berjalan otomatis menonton. Selama masih ada pemain aktif, pemain yang terputus digantikan bot dan bisa masuk lagi dalam 30 detik.
 - Power-up muncul tiap 5 detik dan aktif 10 detik, diumumkan 3 detik sebelumnya. Jenis: Triple, Hyper, Ghost, Big, Sticky (bola nempel, rebut dengan menyentuh bola, tap turbo = oper, tahan = tembakan keras), Phase Shift (robot saling tembus), Mirror Controls, Ice Rink. Semua power-up berlaku untuk semua pemain.
-- **Bola: Classic / Sticky** (pilihan di lobby, untuk kedua mode). Sticky: bola selalu nempel ke yang menyentuh, rebut dengan menyentuh bola; tap turbo = oper, tahan turbo = tembakan keras (selama bawa bola turbo tidak menambah kecepatan); power-up lain tetap bergiliran.
+- **Bola: Classic / Sticky** (pilihan di lobby, untuk kedua mode). Sticky: bola selalu nempel ke yang menyentuh, rebut dengan menyentuh bola; tap turbo = oper, tahan turbo = tembakan yang makin kencang (bar di atas robot, pelan → maks 960 px/s dalam 1 detik) (selama bawa bola turbo tidak menambah kecepatan); power-up lain tetap bergiliran.
 - Robot punya momentum: butuh ~0,25 detik untuk mencapai kecepatan, dan kalau terus lurus kecepatannya naik sampai +50 px/s.
 - Latihan offline (vs bot) jalan langsung di browser tanpa server.
 

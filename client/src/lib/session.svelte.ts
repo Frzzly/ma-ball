@@ -1,6 +1,6 @@
 import { Client, type Room } from '@colyseus/sdk';
 import {
-  ARENAS, DEFAULT_BOTS, DEFAULT_RULES, MAX_TEAM_SIZE, TARGET_MAX, TARGET_MIN, EMPTY_INPUT, type MatchRules, Game, TICK_MS, applyHumanInput, buildRoster, clampToArena, pushOut, sideLimits, stepRobot,
+  ARENAS, DEFAULT_BOTS, DEFAULT_RULES, MAX_TEAM_SIZE, TARGET_MAX, TARGET_MIN, EMPTY_INPUT, type MatchRules, Game, TICK_MS, applyHumanInput, buildRoster, chargeLevel, clampToArena, pushOut, sideLimits, stepRobot,
   type BallView, type GameEvent, type Input, type MatchView, type Mode, type PlayerView,
 } from '@maball/shared';
 import { readInput } from './input';
@@ -24,7 +24,7 @@ const UI_REFRESH_MS = 100;
 
 const PLAYER_FIELDS = [
   'id', 'name', 'isBot', 'connected', 'spectator', 'team', 'inMatch', 'side', 'num',
-  'x', 'y', 'vx', 'vy', 'r', 'boost', 'frozen', 'fx', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
+  'x', 'y', 'vx', 'vy', 'r', 'boost', 'frozen', 'fx', 'charge', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
 ] as const;
 
 function copyPlayer(p: any): PlayerView {
@@ -431,6 +431,7 @@ export class OfflineSession extends Session {
       boost: Math.round(p.boost),
       frozen: p.frozenMs > 0,
       fx: this.game.fxOf(p),
+      charge: p.chargeMs >= 0 ? Math.round(chargeLevel(p.chargeMs) * 100) : 0,
       goals: p.goals,
       assists: p.assists,
       saves: p.saves,
@@ -490,5 +491,5 @@ export class OfflineSession extends Session {
 
 const EMPTY_ME: PlayerView = {
   id: 'me', name: '', isBot: false, connected: true, spectator: false, team: 0, inMatch: false,
-  side: 0, num: 1, x: 0, y: 0, vx: 0, vy: 0, r: 21, boost: 100, frozen: false, fx: 0, goals: 0, assists: 0, saves: 0, ownGoals: 0, ack: 0, order: 0,
+  side: 0, num: 1, x: 0, y: 0, vx: 0, vy: 0, r: 21, boost: 100, frozen: false, fx: 0, charge: 0, goals: 0, assists: 0, saves: 0, ownGoals: 0, ack: 0, order: 0,
 };

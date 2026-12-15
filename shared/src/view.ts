@@ -27,6 +27,8 @@ export interface PlayerView {
   frozen: boolean;
   /** Power-up effects on this robot (FX_* flags from game.ts). */
   fx: number;
+  /** Sticky Ball power shot charge, 0..100 (0 = not charging). */
+  charge: number;
   goals: number;
   assists: number;
   saves: number;

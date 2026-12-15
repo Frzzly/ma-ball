@@ -21,6 +21,7 @@ export const PlayerS = schema(
     boost: t.uint8(),
     frozen: t.boolean(),
     fx: t.uint8(),
+    charge: t.uint8(),
     goals: t.uint8(),
     assists: t.uint8(),
     saves: t.uint8(),

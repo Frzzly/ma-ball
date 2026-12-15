@@ -170,6 +170,12 @@ export function turnTowards(p: { hx: number; hy: number }, dx: number, dy: numbe
   p.hy = Math.sin(a);
 }
 
+/** Sticky Ball: how charged a power shot is (0..1) after turbo was held `ms`; 0 = still a tap. */
+export function chargeLevel(ms: number) {
+  if (ms < PHYS.STICKY_TAP_MS) return 0;
+  return Math.min(1, (ms - PHYS.STICKY_TAP_MS) / (PHYS.STICKY_CHARGE_MS - PHYS.STICKY_TAP_MS));
+}
+
 /** Robot top speed (px/tick) without boost, per mode. */
 export function playerSpeed(mode: Mode) {
   return mode === 'team' ? PHYS.TEAM_PLAYER_SPEED : PHYS.PLAYER_SPEED;
@@ -1285,7 +1291,7 @@ export class Game {
         const gd = Math.hypot(g.x - h.x, g.y - h.y) || 1;
         const facing = (h.hx * (g.x - h.x) + h.hy * (g.y - h.y)) / gd;
         if (gd < PHYS.STICKY_BOT_RANGE && facing > 0.6 && b.holdMs >= PHYS.STICKY_BOT_MIN_HOLD_MS) {
-          this.aimShot(b, h, g.x, g.y, 1);
+          this.aimShot(b, h, g.x, g.y, PHYS.STICKY_BOT_SHOT);
           continue;
         }
         // Tiki-taka: under pressure, or after a short carry, pass to the best open teammate.
@@ -1293,7 +1299,7 @@ export class Game {
         if (b.holdMs >= PHYS.STICKY_PASS_MIN_MS) {
           const pressed = alive.some(o => o.team !== h.team && Math.hypot(o.x - h.x, o.y - h.y) < PHYS.STICKY_PRESSURE);
           if (pressed && gd < PHYS.STICKY_BOT_RANGE) {
-            this.aimShot(b, h, g.x, g.y, 1);
+            this.aimShot(b, h, g.x, g.y, PHYS.STICKY_BOT_SHOT);
             continue;
           }
           if (pressed || b.holdMs >= PHYS.STICKY_PASS_MS) {
@@ -1302,7 +1308,7 @@ export class Game {
               // Lead the receiver a little so the ball meets it on the run.
               const lx = mate.x + mate.vx * 8, ly = mate.y + mate.vy * 8;
               const d = Math.hypot(lx - h.x, ly - h.y) || 1;
-              if (this.aimShot(b, h, lx, ly, d > 300 ? 0.3 : 0)) {
+              if (this.aimShot(b, h, lx, ly, d > 300 ? PHYS.STICKY_BOT_LONG_PASS : 0)) {
                 b.passTo = mate.id;
                 b.passMs = 1500;
               }
@@ -1310,7 +1316,7 @@ export class Game {
             }
           }
         }
-        if (b.holdMs >= PHYS.STICKY_BOT_HOLD_MS) this.aimShot(b, h, g.x, g.y, 1);
+        if (b.holdMs >= PHYS.STICKY_BOT_HOLD_MS) this.aimShot(b, h, g.x, g.y, PHYS.STICKY_BOT_SHOT);
         continue;
       }
       const down = h.input.boost;
@@ -1319,7 +1325,7 @@ export class Game {
       else if (!down && h.boostHeld && h.chargeMs >= 0) {
         const held = h.chargeMs;
         h.chargeMs = -1;
-        this.shoot(b, h, held < PHYS.STICKY_TAP_MS ? 0 : Math.min(1, (held - PHYS.STICKY_TAP_MS) / (PHYS.STICKY_CHARGE_MS - PHYS.STICKY_TAP_MS)));
+        this.shoot(b, h, held < PHYS.STICKY_TAP_MS ? 0 : chargeLevel(held));
       }
     }
     for (const p of alive) {
@@ -1348,8 +1354,8 @@ export class Game {
   }
 
   /**
-   * Release a held ball in the holder's heading. power: 0 = pass (KICK); above 0 a power shot,
-   * from KICK_POWER up to KICK_POWER × STICKY_CHARGE_MULT at 1. Undefined = KICK_POWER.
+   * Release a held ball in the holder's heading. power: 0 = pass (KICK); a charged shot
+   * scales from KICK up to STICKY_SHOT_MAX at 1. Undefined = KICK_POWER.
    */
   private shoot(b: SimBall, h: SimPlayer | undefined, power?: number) {
     b.holder = null;
@@ -1360,8 +1366,7 @@ export class Game {
     b.x = h.x + h.hx * off;
     b.y = h.y + h.hy * off;
     const shot = power === undefined ? PHYS.KICK_POWER
-      : power <= 0 ? PHYS.KICK
-      : PHYS.KICK_POWER * (1 + (PHYS.STICKY_CHARGE_MULT - 1) * power);
+      : PHYS.KICK + (PHYS.STICKY_SHOT_MAX - PHYS.KICK) * Math.max(0, Math.min(1, power));
     const force = this.power === 'HYPER' ? Math.max(PHYS.KICK_HYPER, shot) : shot;
     b.vx = h.hx * force + h.vx * 0.4;
     b.vy = h.hy * force + h.vy * 0.4;
