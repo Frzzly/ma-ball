@@ -439,23 +439,17 @@ export class Game {
 
   private chasers = new WeakMap<SimBall, Map<number, SimPlayer>>();
 
-  /**
-   * fresh (new round): power-ups start over. After a goal the power-up clock keeps running,
-   * so a goal neither cuts the active power short nor pushes the next one back.
-   */
-  private kickoff(countdownMs: number, fresh = true) {
+  /** Every kickoff (after a goal too) ends the active power-up and restarts the power-up clock. */
+  private kickoff(countdownMs: number) {
     const A = this.A;
     this.lim = sideLimits(A, this.mode, this.teamHp);
-    if (fresh) {
-      this.clearPower();
-      this.eventMs = RULES.EVENT_INTERVAL_MS;
-    }
+    this.clearPower();
+    this.eventMs = RULES.EVENT_INTERVAL_MS;
     // Team Up kicks off along the pitch (towards a goal); FFA in any direction.
     const ang = this.mode === 'team'
       ? (Math.random() < 0.5 ? 0 : Math.PI) + (Math.random() - 0.5) * 0.9
       : Math.random() * Math.PI * 2;
     this.balls = [this.newBall(A.CX, A.CY, ang, PHYS.BALL_START_SPEED)];
-    if (this.power === 'GIANT') this.balls[0].r = PHYS.BALL_R_GIANT;
 
     const bySide = new Map<Side, SimPlayer[]>();
     for (const p of this.players) {
@@ -1033,7 +1027,7 @@ export class Game {
     if (alive.length > 1) {
       const lead = this.suddenDeath ? this.leader() : -1;
       if (lead >= 0) this.endRound(lead);
-      else this.kickoff(1000, false);
+      else this.kickoff(1000);
       return;
     }
     this.endRound(alive[0] ?? -1);

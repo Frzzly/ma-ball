@@ -13,6 +13,7 @@
   import TouchControls from './TouchControls.svelte';
   import ControllerPad from './ControllerPad.svelte';
   import PowerPanel from './PowerPanel.svelte';
+  import PowerNotice from './PowerNotice.svelte';
   import PauseMenu from './PauseMenu.svelte';
   import Icon from './ui/Icon.svelte';
   import Button from './ui/Button.svelte';
@@ -198,7 +199,9 @@
   <Hud {session} {onexit} onpause={togglePause} slim={sideControls}
     phoneView={phoneOnline ? phoneView : undefined} onphoneview={setPhoneView} />
   {#if view && playing && !controller && !sideScores && !sideControls}
-    <Scoreboard {view} myId={session.myId} />
+    <Scoreboard {view} myId={session.myId}>
+      {#snippet notice()}<PowerNotice {session} />{/snippet}
+    </Scoreboard>
   {/if}
 
   {#if view && playing && !controller && !sideScores && !sideControls}
@@ -241,7 +244,7 @@
     <div bind:this={stage} class="grid min-w-0 place-items-center {sideControls ? 'shrink-0' : 'flex-1'}" style:width={sideControls ? `${cw}px` : undefined}>
       <div class="relative" style:width="{cw}px" style:height="{ch}px">
         <canvas bind:this={canvas} class="block" style:width="{cw}px" style:height="{ch}px" aria-label="Match arena"></canvas>
-        <Overlays {session} />
+        <Overlays {session} notice={!(mode === 'team' && !controller && !sideScores && !sideControls)} />
       </div>
       {#if showMenu}
         <PauseMenu {session} {canControl} {onexit} onclose={() => (menuOpen = false)} />

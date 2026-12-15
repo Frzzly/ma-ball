@@ -125,7 +125,7 @@ export const PHYS = {
   /** Bots on ice: share of the gap to their wanted velocity closed per tick. */
   ICE_GRIP: 0.02,
   /** Big Ball: mass vs a robot (1). Hard to get going, hard to stop. */
-  GIANT_MASS: 8,
+  GIANT_MASS: 6,
   GIANT_BOUNCE: 0.2,
   /** Share of a Big Ball impact that knocks the robot back. */
   GIANT_KNOCK: 1,

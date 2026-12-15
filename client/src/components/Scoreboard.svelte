@@ -3,7 +3,10 @@
   import Pips from './ui/Pips.svelte';
   import Icon from './ui/Icon.svelte';
 
-  let { view, myId, side }: { view: MatchView; myId: string; side?: 'left' | 'right' } = $props();
+  import type { Snippet } from 'svelte';
+
+  /** notice: shown just left of the Team Up score (the small power-up notice). */
+  let { view, myId, side, notice }: { view: MatchView; myId: string; side?: 'left' | 'right'; notice?: Snippet } = $props();
   const mode = $derived(view.mode as Mode);
   const inMatch = $derived(view.players.filter(p => p.inMatch));
 </script>
@@ -87,7 +90,8 @@
           </div>
         </div>
       {/each}
-      <div class="order-2 text-center">
+      <div class="relative order-2 text-center">
+        {#if notice}<div class="absolute top-1/2 right-full z-10 mr-2 -translate-y-1/2">{@render notice()}</div>{/if}
         <div class="font-display text-[26px] leading-none font-bold tabular">
           <span style:color={teamColor(mode, 0)}>{score[0]}</span>
           <span class="mx-1 text-faint">–</span>

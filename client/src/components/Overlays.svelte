@@ -7,8 +7,10 @@
   import { sfx } from '../lib/audio';
   import Button from './ui/Button.svelte';
   import Icon from './ui/Icon.svelte';
+  import PowerNotice from './PowerNotice.svelte';
 
-  let { session }: { session: Session } = $props();
+  /** notice: show the small power-up notice in the arena's corner (no centre score to sit by). */
+  let { session, notice = false }: { session: Session; notice?: boolean } = $props();
 
   const view = $derived(session.view);
   const mode = $derived((view?.mode ?? 'ffa') as Mode);
@@ -40,8 +42,7 @@
     lastWarn = n;
   });
 
-  /** Banner for the power that just started. */
-  let started = $state<{ label: string; sub: string; color: string; path: string } | null>(null);
+
 
   const timers: ReturnType<typeof setTimeout>[] = [];
   function later(fn: () => void, ms: number) {
@@ -79,10 +80,6 @@
       later(() => (toast = null), 1800);
     } else if (e.k === 'round') {
       roundWinner = e.winner;
-    } else if (e.k === 'power') {
-      const def = POWERUPS[e.type];
-      started = { label: def.label, sub: def.desc, color: def.color, path: def.path };
-      later(() => (started = null), 1900);
     } else if (e.k === 'go') {
       go = true;
       later(() => (go = false), 650);
@@ -155,35 +152,10 @@
   {#if soon}
     {@const c = soon.def.color}
     <div class="warn-edge absolute inset-0" style:--c={c}></div>
-    <div class="absolute top-[8%] left-1/2 flex w-[min(92%,420px)] -translate-x-1/2 flex-col items-center text-center">
-      <p class="rounded-full border bg-bg/90 px-3 py-1 text-[11px] font-bold tracking-[0.2em] uppercase animate-pop" style:border-color={c} style:color={c}>
-        Power-up incoming
-      </p>
-      <div class="mt-2 flex w-full items-center gap-3 rounded-2xl border-2 bg-bg/90 px-4 py-2.5 shadow-[0_8px_32px_rgba(0,0,0,0.5)] animate-pop" style:border-color={c}>
-        <svg class="shrink-0" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke={c} stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d={soon.def.path} />
-        </svg>
-        <div class="min-w-0 flex-1 text-left">
-          <div class="font-display text-[22px] leading-tight font-bold" style:color={c}>{soon.def.label}</div>
-          <div class="text-[12px] leading-snug text-muted">{soon.def.desc}</div>
-        </div>
-        {#key soon.n}
-          <div class="font-display text-[44px] leading-none font-bold tabular animate-pop" style:color={c}>{soon.n}</div>
-        {/key}
-      </div>
-    </div>
   {/if}
 
-  {#if started}
-    <div class="absolute top-[8%] left-1/2 flex w-[min(92%,420px)] -translate-x-1/2 items-center gap-3 rounded-2xl border-2 bg-bg/90 px-4 py-2.5 animate-pop" style:border-color={started.color}>
-      <svg class="shrink-0" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke={started.color} stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d={started.path} />
-      </svg>
-      <div class="min-w-0 text-left">
-        <div class="font-display text-[22px] leading-tight font-bold tracking-wide uppercase" style:color={started.color}>{started.label}!</div>
-        <div class="text-[13px] font-semibold text-text">{started.sub}</div>
-      </div>
-    </div>
+  {#if notice}
+    <div class="absolute top-2 left-2"><PowerNotice {session} /></div>
   {/if}
 
   {#if goal}
@@ -280,7 +252,7 @@
 <style>
   /* Pulsing coloured edge round the arena while a power-up is announced. */
   .warn-edge {
-    box-shadow: inset 0 0 0 3px var(--c), inset 0 0 48px var(--c);
+    box-shadow: inset 0 0 0 2px var(--c), inset 0 0 24px var(--c);
     animation: warn 0.5s ease-in-out infinite alternate;
   }
   @keyframes warn {
