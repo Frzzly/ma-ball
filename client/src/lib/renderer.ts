@@ -448,6 +448,8 @@ export class Renderer {
     const fx = p.fx ?? 0;
     ctx.save();
     if (fx & FX_MIRROR) {
+      // Own save/restore: the rotation must not leak into the rings drawn below.
+      ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(-now / 260);
       ctx.setLineDash([5, 5]);
@@ -467,6 +469,7 @@ export class Renderer {
         ctx.fillStyle = POWERUPS.MIRROR.color;
         ctx.fill();
       }
+      ctx.restore();
     }
     if (fx & FX_ICE) {
       ctx.beginPath();

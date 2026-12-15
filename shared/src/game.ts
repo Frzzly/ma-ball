@@ -121,6 +121,22 @@ export function sanitizeInput(raw: unknown): Input {
  * Shared by the server simulation and client-side prediction.
  */
 export function clampToArena(a: ArenaDef, p: { x: number; y: number; r: number }, lim?: Limits) {
+  // Goal pockets: a robot past the line of an open goal's mouth may stand inside the goal
+  // (between the posts, up to the back of the net).
+  for (const g of a.goals) {
+    const wall = wallDist(a, g);
+    if (lim && lim.side[g] < wall) continue; // dead 1-vs-all goal: walled off
+    const n = SIDE_NORMAL[g], perp = perpOf(g);
+    const along = (p.x - a.CX) * n.x + (p.y - a.CY) * n.y;
+    const lat = (p.x - a.CX) * perp.x + (p.y - a.CY) * perp.y;
+    const half = a.GOAL_W / 2 - p.r;
+    if (along <= wall - p.r + 1e-6 || Math.abs(lat) > half + p.r) continue;
+    const al = Math.min(along, wall + a.GOAL_DEPTH - p.r);
+    const la = clamp(lat, -half, half);
+    p.x = a.CX + n.x * al + perp.x * la;
+    p.y = a.CY + n.y * al + perp.y * la;
+    return;
+  }
   // lim (from sideLimits) pulls dead 1-vs-all walls in; sides: 0 bottom, 1 left, 2 top, 3 right.
   const s = lim?.side;
   p.x = clamp(p.x, a.CX - (s?.[1] ?? a.HX) + p.r, a.CX + (s?.[3] ?? a.HX) - p.r);
@@ -138,13 +154,13 @@ export function clampToArena(a: ArenaDef, p: { x: number; y: number; r: number }
 }
 
 /** Turn a robot's facing towards (dx, dy) (unit vector) by at most TURN_RATE per tick. */
-export function turnTowards(p: { hx: number; hy: number }, dx: number, dy: number) {
+export function turnTowards(p: { hx: number; hy: number }, dx: number, dy: number, rate: number = PHYS.TURN_RATE) {
   const cur = Math.atan2(p.hy, p.hx);
   const want = Math.atan2(dy, dx);
   let d = want - cur;
   if (d > Math.PI) d -= 2 * Math.PI;
   else if (d < -Math.PI) d += 2 * Math.PI;
-  const a = cur + Math.max(-PHYS.TURN_RATE, Math.min(PHYS.TURN_RATE, d));
+  const a = cur + Math.max(-rate, Math.min(rate, d));
   p.hx = Math.cos(a);
   p.hy = Math.sin(a);
 }
@@ -177,28 +193,42 @@ export function applyHumanInput(p: { vx: number; vy: number; boost: number; inpu
   else p.boost = Math.min(100, p.boost + PHYS.BOOST_REGEN);
 
   const ice = !!(fx & FX_ICE);
+  if (ice) {
+    // Ice Rink: the slide swings round to the stick easily, but its speed changes slowly.
+    const sp = Math.hypot(p.vx, p.vy);
+    let want = 0, rate = playerSpeed(mode) / PHYS.ICE_COAST_TICKS;
+    let hx = sp > 0.01 ? p.vx / sp : 0, hy = sp > 0.01 ? p.vy / sp : 0;
+    if (moving) {
+      const dx = x / mag, dy = y / mag, throttle = Math.min(1, mag);
+      want = pace * throttle;
+      if (sp >= want - 0.05) want = Math.min(want + PHYS.MOMENTUM_BONUS * PHYS.ICE_MOMENTUM_MULT * throttle, sp + PHYS.MOMENTUM_BONUS / PHYS.MOMENTUM_TICKS);
+      rate = pace / PHYS.ICE_PUSH_TICKS;
+      if (sp < 0.3) { hx = dx; hy = dy; } else {
+        const h = { hx, hy };
+        turnTowards(h, dx, dy, PHYS.ICE_TURN_RATE);
+        hx = h.hx; hy = h.hy;
+      }
+    }
+    const nsp = sp + clamp(want - sp, -rate, rate);
+    p.vx = hx * nsp;
+    p.vy = hy * nsp;
+    return;
+  }
   let tx = 0, ty = 0, acc: number;
   if (moving) {
     const dx = x / mag, dy = y / mag, throttle = Math.min(1, mag);
     let target = pace * throttle;
     const along = p.vx * dx + p.vy * dy;
-    const bonus = PHYS.MOMENTUM_BONUS * (ice ? PHYS.ICE_MOMENTUM_MULT : 1);
+    const bonus = PHYS.MOMENTUM_BONUS;
     if (along >= target - 0.05) {
       // Up to speed in this direction: momentum creeps the top speed up.
       target = Math.min(target + bonus * throttle, along + bonus / PHYS.MOMENTUM_TICKS);
     }
     tx = dx * target;
     ty = dy * target;
-    if (ice) {
-      // On ice only pushing on in the direction you already slide has grip.
-      const sp = Math.hypot(p.vx, p.vy);
-      const straight = sp < 0.3 || along / sp > 0.94;
-      acc = pace / (straight ? PHYS.ICE_PUSH_TICKS : PHYS.ICE_TURN_TICKS);
-    } else {
-      acc = pace / PHYS.ACCEL_TICKS;
-    }
+    acc = pace / PHYS.ACCEL_TICKS;
   } else {
-    acc = playerSpeed(mode) / (ice ? PHYS.ICE_COAST_TICKS : PHYS.ACCEL_TICKS);
+    acc = playerSpeed(mode) / PHYS.ACCEL_TICKS;
   }
   const ax = tx - p.vx, ay = ty - p.vy;
   const am = Math.hypot(ax, ay);

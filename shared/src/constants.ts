@@ -26,8 +26,9 @@ function arena(a: Omit<ArenaDef, 'DIAG'>): ArenaDef {
 }
 
 export const ARENAS: Record<Mode, ArenaDef> = {
-  ffa: arena({ W: 700, H: 700, CX: 350, CY: 350, HX: 292, HY: 292, CUT: 135, GOAL_W: 140, GOAL_DEPTH: 44, goals: [0, 1, 2, 3] }),
-  team: arena({ W: 1064, H: 600, CX: 532, CY: 300, HX: 470, HY: 284, CUT: 110, GOAL_W: 190, GOAL_DEPTH: 46, goals: [1, 3] }),
+  // 2026-12-15: both pitches ~15% bigger (robots and ball keep their size).
+  ffa: arena({ W: 806, H: 806, CX: 403, CY: 403, HX: 336, HY: 336, CUT: 155, GOAL_W: 160, GOAL_DEPTH: 50, goals: [0, 1, 2, 3] }),
+  team: arena({ W: 1224, H: 690, CX: 612, CY: 345, HX: 540, HY: 326, CUT: 126, GOAL_W: 218, GOAL_DEPTH: 52, goals: [1, 3] }),
 };
 
 /** Distance from centre to the straight wall on a side. */
@@ -112,11 +113,12 @@ export const PHYS = {
   MOMENTUM_BONUS: 50 / TICK_HZ,
   MOMENTUM_TICKS: 90,
   /**
-   * Ice Rink: slippery, not slow. Speeding up straight ahead takes ICE_PUSH_TICKS, but turning
-   * or braking takes ICE_TURN_TICKS, coasting barely slows, and momentum builds twice as high.
+   * Ice Rink: turning is light, moving is heavy. The slide turns towards the stick at up to
+   * ICE_TURN_RATE rad/tick, but speeding up or braking takes ICE_PUSH_TICKS, letting go coasts
+   * for ICE_COAST_TICKS, and momentum builds twice as high.
    */
-  ICE_PUSH_TICKS: 25,
-  ICE_TURN_TICKS: 110,
+  ICE_TURN_RATE: 0.15,
+  ICE_PUSH_TICKS: 90,
   ICE_COAST_TICKS: 420,
   ICE_MOMENTUM_MULT: 2,
   /** Ice Rink: robots bounce off walls, the ball keeps its speed and glances off robots. */
