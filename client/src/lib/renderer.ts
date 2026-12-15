@@ -277,7 +277,7 @@ export class Renderer {
         if (power === 'PHASE') ctx.globalAlpha = 0.45 + 0.12 * Math.sin(now / 140);
         this.robot(p, now);
         ctx.restore();
-        this.robotFx(p, now, power, frame.balls);
+        this.robotFx(p, now, power, frame.balls, power === 'STICKY' || !!v!.sticky);
       }
     }
 
@@ -443,7 +443,7 @@ export class Renderer {
   }
 
   /** Power-up markers on a robot: reversed controls, ice, Sticky Ball holder. */
-  private robotFx(p: FramePlayer, now: number, power: PowerType | '', balls: Frame['balls']) {
+  private robotFx(p: FramePlayer, now: number, power: PowerType | '', balls: Frame['balls'], sticky: boolean) {
     const ctx = this.ctx;
     const fx = p.fx ?? 0;
     ctx.save();
@@ -478,7 +478,7 @@ export class Renderer {
       ctx.globalAlpha = 0.75 + 0.25 * Math.sin(now / 180);
       ctx.stroke();
     }
-    if (power === 'STICKY' && balls.some(b => Math.hypot(b.x - p.x, b.y - p.y) < p.r + b.r + 4)) {
+    if (sticky && balls.some(b => Math.hypot(b.x - p.x, b.y - p.y) < p.r + b.r + 4)) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r + 6, 0, Math.PI * 2);
       ctx.lineWidth = 3;

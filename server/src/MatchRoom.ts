@@ -13,7 +13,7 @@ const DEVICE_ID_RE = /^[0-9a-f]{32}$/;
 
 const PLAYER_FIELDS = [
   'name', 'isBot', 'connected', 'spectator', 'team', 'inMatch', 'side', 'num',
-  'x', 'y', 'r', 'boost', 'frozen', 'fx', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
+  'x', 'y', 'vx', 'vy', 'r', 'boost', 'frozen', 'fx', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
 ] as const;
 
 function cleanDeviceId(raw: unknown): string {
@@ -62,6 +62,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     this.state.bots.push(...DEFAULT_BOTS.ffa);
     this.state.winBy = DEFAULT_RULES.winBy;
     this.state.target = DEFAULT_RULES.target;
+    this.state.sticky = !!DEFAULT_RULES.sticky;
     // Patches are sent manually right after each tick, so every patch is exactly one sim step.
     this.setPatchRate(null);
     this.setSimulationInterval(() => this.tick(), TICK_MS);
@@ -118,8 +119,9 @@ export class MatchRoom extends Room<{ state: MatchS }> {
       this.state.bots[t] = Math.max(0, Math.min(cap, this.state.bots[t] + delta));
     });
 
-    this.onMessage('setRules', (client, msg: { winBy?: string; delta?: number }) => {
+    this.onMessage('setRules', (client, msg: { winBy?: string; delta?: number; sticky?: boolean }) => {
       if (!this.isHost(client) || this.state.phase !== 'lobby') return;
+      if (typeof msg?.sticky === 'boolean') this.state.sticky = msg.sticky;
       if (msg?.winBy === 'goals' || msg?.winBy === 'time') this.state.winBy = msg.winBy;
       if (msg?.delta) {
         const t = this.state.target + Math.sign(Number(msg.delta) || 0);
@@ -279,7 +281,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     const seated = this.humans().filter(p => !p.spectator && p.connected);
     if (!seated.length) return;
     const roster = buildRoster(mode, seated.map(p => ({ id: p.id, name: p.name, team: p.team })), [...this.state.bots]);
-    this.game.start(mode, roster, { winBy: this.state.winBy === 'time' ? 'time' : 'goals', target: this.state.target });
+    this.game.start(mode, roster, { winBy: this.state.winBy === 'time' ? 'time' : 'goals', target: this.state.target, sticky: this.state.sticky });
 
     const inRoster = new Set(roster.map(r => r.id));
     this.state.players.forEach(p => {
@@ -370,6 +372,8 @@ export class MatchRoom extends Room<{ state: MatchS }> {
       if (!p) continue;
       p.x = Math.round(gp.x * 10) / 10;
       p.y = Math.round(gp.y * 10) / 10;
+      p.vx = gp.vx;
+      p.vy = gp.vy;
       p.r = gp.r;
       p.team = gp.team;
       p.side = gp.side;

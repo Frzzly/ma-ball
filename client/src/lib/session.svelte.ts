@@ -1,6 +1,6 @@
 import { Client, type Room } from '@colyseus/sdk';
 import {
-  ARENAS, DEFAULT_BOTS, DEFAULT_RULES, MAX_TEAM_SIZE, TARGET_MAX, TARGET_MIN, EMPTY_INPUT, FX_ICE, type MatchRules, Game, TICK_MS, applyHumanInput, buildRoster, clampToArena, pushOut, sideLimits,
+  ARENAS, DEFAULT_BOTS, DEFAULT_RULES, MAX_TEAM_SIZE, TARGET_MAX, TARGET_MIN, EMPTY_INPUT, type MatchRules, Game, TICK_MS, applyHumanInput, buildRoster, clampToArena, pushOut, sideLimits, stepRobot,
   type BallView, type GameEvent, type Input, type MatchView, type Mode, type PlayerView,
 } from '@maball/shared';
 import { readInput } from './input';
@@ -24,7 +24,7 @@ const UI_REFRESH_MS = 100;
 
 const PLAYER_FIELDS = [
   'id', 'name', 'isBot', 'connected', 'spectator', 'team', 'inMatch', 'side', 'num',
-  'x', 'y', 'r', 'boost', 'frozen', 'fx', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
+  'x', 'y', 'vx', 'vy', 'r', 'boost', 'frozen', 'fx', 'goals', 'assists', 'saves', 'ownGoals', 'ack', 'order',
 ] as const;
 
 function copyPlayer(p: any): PlayerView {
@@ -56,6 +56,7 @@ function scalarView(s: any): Omit<MatchView, 'players' | 'balls'> {
     pausedBy: s.pausedBy ?? '',
     winBy: s.winBy || 'goals',
     target: s.target || 5,
+    sticky: !!s.sticky,
   };
 }
 
@@ -199,14 +200,16 @@ export class OnlineSession extends Session {
       const A = this.arena();
       const lim = this.limits();
       this.history = this.history.filter(h => h.seq > me.ack);
-      const tmp = { x: me.x, y: me.y, r: me.r, vx: 0, vy: 0, boost: me.boost, input: EMPTY_INPUT };
+      // Robots have momentum, so the replay starts from the server's velocity too.
+      const fx = me.fx ?? 0;
+      const tmp = { x: me.x, y: me.y, r: me.r, vx: me.vx ?? 0, vy: me.vy ?? 0, boost: me.boost, input: EMPTY_INPUT };
       for (const h of this.history) {
         tmp.input = h.input;
-        applyHumanInput(tmp, this.mode(), me.fx ?? 0);
-        tmp.x += tmp.vx;
-        tmp.y += tmp.vy;
-        clampToArena(A, tmp, lim);
+        applyHumanInput(tmp, this.mode(), fx);
+        stepRobot(A, tmp, lim, fx);
       }
+      this.pred.vx = tmp.vx;
+      this.pred.vy = tmp.vy;
       const dx = tmp.x - this.pred.x, dy = tmp.y - this.pred.y;
       if (Math.hypot(dx, dy) > 40) {
         this.pred.x = tmp.x;
@@ -228,14 +231,15 @@ export class OnlineSession extends Session {
     const input = readInput();
     this.seq++;
 
-    // Ice Rink keeps momentum the client can't see, so a sliding robot follows the server.
-    const canPredict = !!me && me.inMatch && s.phase === 'playing' && !me.frozen && !((me.fx ?? 0) & FX_ICE);
+    const canPredict = !!me && me.inMatch && s.phase === 'playing' && !me.frozen;
     if (canPredict) {
       const A = this.arena();
       const lim = this.limits();
       if (!this.predicting) {
         this.pred.x = me.x;
         this.pred.y = me.y;
+        this.pred.vx = me.vx ?? 0;
+        this.pred.vy = me.vy ?? 0;
         this.pred.boost = me.boost;
         this.history = [];
         this.corr.x = this.corr.y = 0;
@@ -244,8 +248,9 @@ export class OnlineSession extends Session {
       this.pred.r = me.r;
       this.pred.input = input;
       applyHumanInput(this.pred, this.mode(), me.fx ?? 0);
-      this.pred.x += this.pred.vx + this.corr.x * 0.25;
-      this.pred.y += this.pred.vy + this.corr.y * 0.25;
+      stepRobot(A, this.pred, lim, me.fx ?? 0);
+      this.pred.x += this.corr.x * 0.25;
+      this.pred.y += this.corr.y * 0.25;
       this.corr.x *= 0.75;
       this.corr.y *= 0.75;
       clampToArena(A, this.pred, lim);
@@ -376,8 +381,9 @@ export class OfflineSession extends Session {
       this.mode = payload as Mode;
       this.bots = [...DEFAULT_BOTS[this.mode]];
     } else if (type === 'setRules') {
-      const { winBy, delta } = payload as { winBy?: 'goals' | 'time'; delta?: number };
+      const { winBy, delta, sticky } = payload as { winBy?: 'goals' | 'time'; delta?: number; sticky?: boolean };
       if (winBy) this.rules.winBy = winBy;
+      if (typeof sticky === 'boolean') this.rules.sticky = sticky;
       if (delta) this.rules.target = Math.max(TARGET_MIN, Math.min(TARGET_MAX, this.rules.target + Math.sign(delta)));
     } else if (type === 'setBots') {
       const { team, delta } = payload as { team: number; delta: number };
@@ -419,6 +425,8 @@ export class OfflineSession extends Session {
       num: p.num,
       x: p.x,
       y: p.y,
+      vx: p.vx,
+      vy: p.vy,
       r: p.r,
       boost: Math.round(p.boost),
       frozen: p.frozenMs > 0,
@@ -456,6 +464,7 @@ export class OfflineSession extends Session {
       pausedBy: g.phase === 'paused' ? this.name : '',
       winBy: this.rules.winBy,
       target: this.rules.target,
+      sticky: !!this.rules.sticky,
     };
   }
 
@@ -481,5 +490,5 @@ export class OfflineSession extends Session {
 
 const EMPTY_ME: PlayerView = {
   id: 'me', name: '', isBot: false, connected: true, spectator: false, team: 0, inMatch: false,
-  side: 0, num: 1, x: 0, y: 0, r: 21, boost: 100, frozen: false, fx: 0, goals: 0, assists: 0, saves: 0, ownGoals: 0, ack: 0, order: 0,
+  side: 0, num: 1, x: 0, y: 0, vx: 0, vy: 0, r: 21, boost: 100, frozen: false, fx: 0, goals: 0, assists: 0, saves: 0, ownGoals: 0, ack: 0, order: 0,
 };

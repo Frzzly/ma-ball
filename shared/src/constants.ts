@@ -104,8 +104,33 @@ export const PHYS = {
   /** Team Up robots: 150 px/s, and boost multiplies it by 2.5. Bots scale from this base too. */
   TEAM_PLAYER_SPEED: 150 / TICK_HZ,
   TEAM_BOOST_MULT: 2.5,
-  /** Ice Rink: share of the gap to the wanted velocity closed per tick (1 = instant). */
-  ICE_GRIP: 0.03,
+  /**
+   * Robot momentum (humans). Robots reach their pace in ACCEL_TICKS and, held in one
+   * direction at full pace, creep up to MOMENTUM_BONUS above it over MOMENTUM_TICKS.
+   */
+  ACCEL_TICKS: 15,
+  MOMENTUM_BONUS: 50 / TICK_HZ,
+  MOMENTUM_TICKS: 90,
+  /**
+   * Ice Rink: slippery, not slow. Speeding up straight ahead takes ICE_PUSH_TICKS, but turning
+   * or braking takes ICE_TURN_TICKS, coasting barely slows, and momentum builds twice as high.
+   */
+  ICE_PUSH_TICKS: 25,
+  ICE_TURN_TICKS: 110,
+  ICE_COAST_TICKS: 420,
+  ICE_MOMENTUM_MULT: 2,
+  /** Ice Rink: robots bounce off walls, the ball keeps its speed and glances off robots. */
+  ICE_WALL_BOUNCE: 0.6,
+  ICE_DEFLECT: 0.45,
+  /** Bots on ice: share of the gap to their wanted velocity closed per tick. */
+  ICE_GRIP: 0.02,
+  /** Big Ball: mass vs a robot (1). Hard to get going, hard to stop. */
+  GIANT_MASS: 8,
+  GIANT_BOUNCE: 0.2,
+  /** Share of a Big Ball impact that knocks the robot back. */
+  GIANT_KNOCK: 1,
+  GIANT_FRICTION: 0.996,
+  GIANT_MIN_SPEED: 0.6,
   /** Sticky Ball: ticks after a steal before it can be stolen back. */
   STICKY_STEAL_CD: 30,
   /** Sticky Ball: ticks after a release before anyone can grab it again. */
@@ -117,16 +142,16 @@ export const PHYS = {
   BOT_SPEED: 0.9,
   BALL_R: 11,
   BALL_R_GIANT: 22,
-  /** Ball speeds are px/tick. Normal play is tuned slow; Hyper Ball keeps its own pace. */
-  BALL_START_SPEED: 3.5,
-  BALL_MIN_SPEED: 1.6,
+  /** Ball speeds are px/tick (+30 px/s = +0.5 on 2026-12-15). Hyper Ball keeps its own pace. */
+  BALL_START_SPEED: 4.0,
+  BALL_MIN_SPEED: 2.1,
   BALL_FRICTION: 0.99,
-  KICK: 6.5,
-  KICK_POWER: 8.5,
+  KICK: 7.0,
+  KICK_POWER: 9.0,
   KICK_HYPER: 13.5,
   HYPER_SPEED: 11.8,
   /** Ball speed off a bumper (dead 1-vs-all goal line); Hyper Ball adds 25%. */
-  BUMPER_SPEED: 7.0,
+  BUMPER_SPEED: 7.5,
 } as const;
 
 export const SIDE_NAMES = ['bottom', 'left', 'top', 'right'] as const;
@@ -180,10 +205,12 @@ export type WinBy = 'goals' | 'time';
 export interface MatchRules {
   winBy: WinBy;
   target: number;
+  /** Sticky Ball game type: the ball always sticks; the other power-ups still come and go. */
+  sticky?: boolean;
 }
 export const TARGET_MIN = 1;
 export const TARGET_MAX = 10;
-export const DEFAULT_RULES: MatchRules = { winBy: 'goals', target: 5 };
+export const DEFAULT_RULES: MatchRules = { winBy: 'goals', target: 5, sticky: false };
 
 /** Default bots per team chosen in the lobby (FFA: one number = bots in empty seats). */
 export const DEFAULT_BOTS: Record<Mode, number[]> = { ffa: [3], team: [1, 1] };

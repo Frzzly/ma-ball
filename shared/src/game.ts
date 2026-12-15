@@ -136,23 +136,77 @@ export function playerSpeed(mode: Mode) {
   return mode === 'team' ? PHYS.TEAM_PLAYER_SPEED : PHYS.PLAYER_SPEED;
 }
 
-/** Velocity a human robot gets from its input. Mutates boost. Shared with prediction. */
+/** Fastest a human robot goes without boost: its pace plus the full momentum bonus. */
+export function cruiseSpeed(mode: Mode) {
+  return playerSpeed(mode) + PHYS.MOMENTUM_BONUS;
+}
+
+/**
+ * Velocity a human robot gets from its input, with momentum: it accelerates towards its
+ * pace instead of jumping to it, and keeps building up to MOMENTUM_BONUS extra while held
+ * at full pace in one direction. Ice Rink: almost no grip. Mutates boost. Shared with prediction.
+ */
 export function applyHumanInput(p: { vx: number; vy: number; boost: number; input: Input }, mode: Mode, fx = 0) {
   const { boost } = p.input;
   const flip = fx & FX_MIRROR ? -1 : 1;
   const x = p.input.x * flip, y = p.input.y * flip;
-  const moving = x !== 0 || y !== 0;
+  const mag = Math.hypot(x, y);
+  const moving = mag > 0.01;
   const boosting = boost && p.boost > 5;
   const mult = mode === 'team' ? PHYS.TEAM_BOOST_MULT : PHYS.BOOST_MULT;
-  const speed = playerSpeed(mode) * (boosting ? mult : 1);
+  const pace = playerSpeed(mode) * (boosting ? mult : 1);
   if (boosting && moving) p.boost = Math.max(0, p.boost - PHYS.BOOST_DRAIN);
   else p.boost = Math.min(100, p.boost + PHYS.BOOST_REGEN);
-  if (fx & FX_ICE) {
-    p.vx += (x * speed - p.vx) * PHYS.ICE_GRIP;
-    p.vy += (y * speed - p.vy) * PHYS.ICE_GRIP;
+
+  const ice = !!(fx & FX_ICE);
+  let tx = 0, ty = 0, acc: number;
+  if (moving) {
+    const dx = x / mag, dy = y / mag, throttle = Math.min(1, mag);
+    let target = pace * throttle;
+    const along = p.vx * dx + p.vy * dy;
+    const bonus = PHYS.MOMENTUM_BONUS * (ice ? PHYS.ICE_MOMENTUM_MULT : 1);
+    if (along >= target - 0.05) {
+      // Up to speed in this direction: momentum creeps the top speed up.
+      target = Math.min(target + bonus * throttle, along + bonus / PHYS.MOMENTUM_TICKS);
+    }
+    tx = dx * target;
+    ty = dy * target;
+    if (ice) {
+      // On ice only pushing on in the direction you already slide has grip.
+      const sp = Math.hypot(p.vx, p.vy);
+      const straight = sp < 0.3 || along / sp > 0.94;
+      acc = pace / (straight ? PHYS.ICE_PUSH_TICKS : PHYS.ICE_TURN_TICKS);
+    } else {
+      acc = pace / PHYS.ACCEL_TICKS;
+    }
   } else {
-    p.vx = x * speed;
-    p.vy = y * speed;
+    acc = playerSpeed(mode) / (ice ? PHYS.ICE_COAST_TICKS : PHYS.ACCEL_TICKS);
+  }
+  const ax = tx - p.vx, ay = ty - p.vy;
+  const am = Math.hypot(ax, ay);
+  const k = am > acc ? acc / am : 1;
+  p.vx += ax * k;
+  p.vy += ay * k;
+}
+
+/**
+ * Move a robot one tick and keep it in the arena. Velocity into a wall is dropped,
+ * or bounced back on ice. Shared with prediction.
+ */
+export function stepRobot(a: ArenaDef, p: { x: number; y: number; r: number; vx: number; vy: number }, lim: Limits | undefined, fx = 0) {
+  const ux = p.x + p.vx, uy = p.y + p.vy;
+  p.x = ux;
+  p.y = uy;
+  clampToArena(a, p, lim);
+  const cx = p.x - ux, cy = p.y - uy;
+  const c = Math.hypot(cx, cy);
+  if (c < 0.001) return;
+  const nx = cx / c, ny = cy / c;
+  const vn = p.vx * nx + p.vy * ny;
+  if (vn < 0) {
+    const e = fx & FX_ICE ? PHYS.ICE_WALL_BOUNCE : 0;
+    p.vx -= (1 + e) * vn * nx;
+    p.vy -= (1 + e) * vn * ny;
   }
 }
 
@@ -296,7 +350,9 @@ export class Game {
     this.rules = {
       winBy: rules.winBy === 'time' ? 'time' : 'goals',
       target: Math.max(TARGET_MIN, Math.min(TARGET_MAX, Math.round(rules.target) || DEFAULT_RULES.target)),
+      sticky: !!rules.sticky,
     };
+    this.powerBag = [];
     this.A = ARENAS[mode];
     // Team Up: a bot keeps goal when the team has one, so humans get to play out.
     const keeper = new Map<number, string>();
@@ -504,14 +560,12 @@ export class Game {
     }
 
     for (const p of alive) {
-      p.x += p.vx;
-      p.y += p.vy;
-      clampToArena(A, p, this.lim);
+      stepRobot(A, p, this.lim, this.fxOf(p));
       const sp = Math.hypot(p.vx, p.vy);
       if (sp > 0.3) { p.hx = p.vx / sp; p.hy = p.vy / sp; }
     }
 
-    if (this.power === 'STICKY') this.stickyRelease(alive, dt);
+    if (this.stickyOn) this.stickyRelease(alive, dt);
 
     // Robot–robot separation. Two passes so a robot squeezed between others can't slip through.
     // Phase Shift: robots pass through each other.
@@ -537,6 +591,8 @@ export class Game {
     }
 
     const hyper = this.power === 'HYPER';
+    const giant = this.power === 'GIANT';
+    const ice = this.power === 'ICE';
     const touching = new Set<SimBall>();
     for (const p of alive) {
       for (const b of this.balls) {
@@ -546,18 +602,25 @@ export class Game {
         if (b.ghost > 0) continue;
         if (d < b.r + p.r) {
           touching.add(b);
-          if (this.power === 'STICKY') {
+          if (this.stickyOn) {
             this.stickyTouch(p, b);
             continue;
           }
-          const powerHit = Math.hypot(p.vx, p.vy) > playerSpeed(this.mode) * 1.1;
-          const force = hyper ? PHYS.KICK_HYPER : powerHit ? PHYS.KICK_POWER : PHYS.KICK;
           if (b.saveCd <= 0 && this.isSave(p, b)) {
             p.saves++;
             b.saveCd = 45;
           }
-          b.vx = Math.cos(ang) * force + p.vx * 0.4;
-          b.vy = Math.sin(ang) * force + p.vy * 0.4;
+          if (giant) {
+            this.heavyTouch(p, b, d);
+            continue;
+          }
+          // Only a boosted robot hits hard (momentum alone stays below this).
+          const powerHit = Math.hypot(p.vx, p.vy) > cruiseSpeed(this.mode) * 1.05;
+          const force = hyper ? PHYS.KICK_HYPER : powerHit ? PHYS.KICK_POWER : PHYS.KICK;
+          // Ice Rink: the ball glances off robots unpredictably.
+          const kick = ice ? ang + (Math.random() - 0.5) * 2 * PHYS.ICE_DEFLECT : ang;
+          b.vx = Math.cos(kick) * force + p.vx * 0.4;
+          b.vy = Math.sin(kick) * force + p.vy * 0.4;
           if (b.lastTouch !== p.id) b.prevTouch = b.lastTouch;
           b.lastTouch = p.id;
           const overlap = b.r + p.r - d;
@@ -573,8 +636,9 @@ export class Game {
       this.unstick(b, touching.has(b));
     }
 
-    const minSpeed = hyper ? 9.5 : PHYS.BALL_MIN_SPEED;
-    const friction = hyper ? 0.998 : PHYS.BALL_FRICTION;
+    // Ice Rink: the ball doesn't slow down. Big Ball: heavy, so it rolls on and can come to rest.
+    const minSpeed = hyper ? 9.5 : giant ? PHYS.GIANT_MIN_SPEED : PHYS.BALL_MIN_SPEED;
+    const friction = hyper ? 0.998 : ice ? 1 : giant ? PHYS.GIANT_FRICTION : PHYS.BALL_FRICTION;
     for (const b of this.balls) {
       if (b.holder) {
         // Sticky Ball: carried in front of the holder.
@@ -971,9 +1035,39 @@ export class Game {
 
   // ───────────────────────── power-ups ─────────────────────────
 
+  /** The ball sticks: during the Sticky Ball power, or always in the Sticky game type. */
+  get stickyOn() {
+    return this.power === 'STICKY' || !!this.rules.sticky;
+  }
+
+  /**
+   * Big Ball contact: a momentum exchange with a ball GIANT_MASS times a robot. One push barely
+   * moves it; once rolling, a lone robot standing in its way gets shoved back.
+   */
+  private heavyTouch(p: SimPlayer, b: SimBall, d: number) {
+    const M = PHYS.GIANT_MASS;
+    const nx = d > 0.001 ? (b.x - p.x) / d : 1, ny = d > 0.001 ? (b.y - p.y) / d : 0;
+    const overlap = b.r + p.r - d;
+    b.x += nx * overlap / (M + 1);
+    b.y += ny * overlap / (M + 1);
+    p.x -= nx * overlap * M / (M + 1);
+    p.y -= ny * overlap * M / (M + 1);
+    clampToArena(this.A, p, this.lim);
+    const rel = (b.vx - p.vx) * nx + (b.vy - p.vy) * ny;
+    if (rel >= 0) return;
+    const j = -(1 + PHYS.GIANT_BOUNCE) * rel / (1 / M + 1);
+    b.vx += nx * j / M;
+    b.vy += ny * j / M;
+    p.vx -= nx * j * PHYS.GIANT_KNOCK;
+    p.vy -= ny * j * PHYS.GIANT_KNOCK;
+    if (b.lastTouch !== p.id) b.prevTouch = b.lastTouch;
+    b.lastTouch = p.id;
+    if (j > 1) this.events.push({ k: 'kick', x: b.x, y: b.y, team: p.team });
+  }
+
   private clearPower() {
-    // A Sticky Ball still held when the power ends is shot forward.
-    for (const b of this.balls) if (b.holder) this.shoot(b, this.player(b.holder));
+    // A Sticky Ball still held when the power ends is shot forward (not in the Sticky game type).
+    if (!this.rules.sticky) for (const b of this.balls) if (b.holder) this.shoot(b, this.player(b.holder));
     this.power = null;
     this.powerMs = 0;
     this.powerTeam = -1;
@@ -985,7 +1079,8 @@ export class Game {
   /** Draw from a shuffled bag: each power once per cycle, never the same twice in a row. */
   private drawPower(): PowerType {
     if (!this.powerBag.length) {
-      const bag = [...POWER_TYPES];
+      // The Sticky game type already has a sticky ball, so that power is left out.
+      const bag = POWER_TYPES.filter(t => !(this.rules.sticky && t === 'STICKY'));
       for (let i = bag.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [bag[i], bag[j]] = [bag[j], bag[i]];
@@ -1087,8 +1182,9 @@ export class Game {
     const off = h.r + b.r + 1;
     b.x = h.x + h.hx * off;
     b.y = h.y + h.hy * off;
-    b.vx = h.hx * PHYS.KICK_POWER + h.vx * 0.4;
-    b.vy = h.hy * PHYS.KICK_POWER + h.vy * 0.4;
+    const force = this.power === 'HYPER' ? PHYS.KICK_HYPER : PHYS.KICK_POWER;
+    b.vx = h.hx * force + h.vx * 0.4;
+    b.vy = h.hy * force + h.vy * 0.4;
     b.ghost = PHYS.STICKY_RELEASE_GHOST;
     this.events.push({ k: 'kick', x: b.x, y: b.y, team: h.team });
   }

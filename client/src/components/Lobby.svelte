@@ -78,6 +78,31 @@
     </div>
     <p class="mt-2 text-[12.5px] text-muted">{MODES[mode].desc}{isHost ? '' : ' Only the host can change the mode and bots.'}</p>
 
+    <!-- Game type: Classic, or Sticky (the ball always sticks; power-ups still rotate) -->
+    <div class="mt-4 rounded-xl border border-line p-3">
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <span class="lbl">Ball</span>
+        <div class="grid grid-cols-2 gap-0.5 rounded-lg bg-bg p-0.5" role="radiogroup" aria-label="Ball">
+          {#each [{ k: false, label: 'Classic' }, { k: true, label: 'Sticky' }] as o}
+            <button
+              role="radio"
+              aria-checked={view.sticky === o.k}
+              disabled={!isHost}
+              onclick={() => session.send('setRules', { sticky: o.k })}
+              class="h-8 rounded-md px-3 text-[13px] font-semibold transition-colors disabled:cursor-default {view.sticky === o.k ? 'bg-accent/10 text-accent shadow-[inset_0_0_0_1px_#3be38a80]' : 'text-muted enabled:hover:text-text'}"
+            >
+              {o.label}
+            </button>
+          {/each}
+        </div>
+      </div>
+      <p class="mt-1.5 text-[12px] text-faint">
+        {view.sticky
+          ? 'The ball always sticks to whoever touches it. Touch the ball to steal it; turbo shoots. Other power-ups still come and go.'
+          : 'The ball bounces off robots. Power-ups come and go.'}
+      </p>
+    </div>
+
     <!-- How the match ends -->
     <div class="mt-4 rounded-xl border border-line p-3">
       <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">

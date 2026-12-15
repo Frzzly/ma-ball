@@ -19,6 +19,9 @@ export interface PlayerView {
   num: number;
   x: number;
   y: number;
+  /** Velocity in px/tick (client prediction replays from it: robots have momentum). */
+  vx: number;
+  vy: number;
   r: number;
   boost: number;
   frozen: boolean;
@@ -64,6 +67,8 @@ export interface MatchView {
   /** How the match ends (lobby setting): 'goals' or 'time', and N goals/lives or minutes. */
   winBy: string;
   target: number;
+  /** Sticky Ball game type: the ball always sticks to whoever touches it. */
+  sticky: boolean;
   /** Name of who paused the match ('' when not paused). */
   pausedBy: string;
   players: PlayerView[];
