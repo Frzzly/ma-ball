@@ -88,8 +88,8 @@ export const RULES = {
   GOAL_PAUSE_MS: 1750,
   ROUND_OVER_MS: 5000,
   MATCH_OVER_MS: 20000,
-  EVENT_INTERVAL_MS: 10000,
-  EVENT_DURATION_MS: 5000,
+  EVENT_INTERVAL_MS: 5000,
+  EVENT_DURATION_MS: 10000,
   /** The next power-up is announced this long before it starts. */
   EVENT_WARN_MS: 3000,
 } as const;
@@ -101,9 +101,9 @@ export const PHYS = {
   ROBOT_R: 17,
   ROBOT_R_CROWD: 15.5,
   BOOST_MULT: 1.55,
-  /** Team Up robots: 150 px/s, and boost doubles it. Bots scale from this base too. */
+  /** Team Up robots: 150 px/s, and boost multiplies it by 2.5. Bots scale from this base too. */
   TEAM_PLAYER_SPEED: 150 / TICK_HZ,
-  TEAM_BOOST_MULT: 2,
+  TEAM_BOOST_MULT: 2.5,
   /** Ice Rink: share of the gap to the wanted velocity closed per tick (1 = instant). */
   ICE_GRIP: 0.03,
   /** Sticky Ball: ticks after a steal before it can be stolen back. */
