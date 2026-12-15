@@ -143,10 +143,28 @@ export const PHYS = {
   STICKY_CHARGE_MS: 1000,
   STICKY_CHARGE_MULT: 1.3,
   /** Sticky Ball: bots shoot within this range of the goal, or after holding STICKY_BOT_HOLD_MS. */
-  STICKY_BOT_RANGE: 300,
+  STICKY_BOT_RANGE: 360,
   STICKY_BOT_HOLD_MS: 1800,
   /** Sticky Ball: bots carry the ball at least this long before shooting. */
   STICKY_BOT_MIN_HOLD_MS: 450,
+  /**
+   * Sticky Ball bot passing (tiki-taka): after STICKY_PASS_MIN_MS a carrier passes to an open
+   * teammate when a rival closes within STICKY_PRESSURE px, or after STICKY_PASS_MS to one in a
+   * better spot. Open = no rival within STICKY_OPEN px of the pass line or of the receiver.
+   */
+  STICKY_PASS_MIN_MS: 250,
+  STICKY_PASS_MS: 900,
+  STICKY_PRESSURE: 70,
+  STICKY_OPEN: 24,
+  STICKY_PASS_MIN: 70,
+  STICKY_PASS_MAX: 460,
+  /** Sticky Ball: without pressure a bot only passes to a teammate this much nearer the goal. */
+  STICKY_PASS_GAIN: 150,
+  /** Sticky Ball: teammates of a bot carrier run into space this far ahead of it. */
+  STICKY_SUPPORT_AHEAD: 150,
+  STICKY_SUPPORT_WIDE: 140,
+  /** Sticky Ball: a bot turns to face its pass/shot first; it releases once within this angle (rad). */
+  STICKY_AIM: 0.35,
   /** Most a robot's facing (where a Sticky Ball sits) turns per tick, in radians. */
   TURN_RATE: 0.22,
   BOOST_DRAIN: 1.4,

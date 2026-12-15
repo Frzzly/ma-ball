@@ -39,6 +39,8 @@ export interface SimPlayer {
   boostHeld: boolean;
   /** Sticky Ball: ms turbo has been held for a shot (-1 = not charging). */
   chargeMs: number;
+  /** Sticky Ball bot: turning to aim a pass/shot, so movement doesn't steer its facing (ms). */
+  aimMs: number;
 }
 
 export interface SimBall {
@@ -59,6 +61,9 @@ export interface SimBall {
   holdMs: number;
   /** Sticky Ball: ticks before the ball can be stolen from its holder. */
   stealCd: number;
+  /** Sticky Ball: teammate a bot passed to, who runs to meet it (ms left to arrive). */
+  passTo: string | null;
+  passMs: number;
 }
 
 /** Per-robot power-up effects (bit flags), shared with clients for prediction and drawing. */
@@ -440,6 +445,7 @@ export class Game {
         hy: 0,
         boostHeld: false,
         chargeMs: -1,
+        aimMs: 0,
       };
     });
     this.teamWins = new Array(this.teamCount).fill(0);
@@ -516,7 +522,7 @@ export class Game {
   }
 
   private newBall(x: number, y: number, angle: number, speed: number): SimBall {
-    return { x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, r: PHYS.BALL_R, lastTouch: null, prevTouch: null, saveCd: 0, ghost: 0, holder: null, holdMs: 0, stealCd: 0 };
+    return { x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, r: PHYS.BALL_R, lastTouch: null, prevTouch: null, saveCd: 0, ghost: 0, holder: null, holdMs: 0, stealCd: 0, passTo: null, passMs: 0 };
   }
 
   step() {
@@ -612,7 +618,7 @@ export class Game {
     for (const p of alive) {
       stepRobot(A, p, this.lim, this.fxOf(p));
       const sp = Math.hypot(p.vx, p.vy);
-      if (sp > 0.3) turnTowards(p, p.vx / sp, p.vy / sp);
+      if (sp > 0.3 && !(p.aimMs > 0)) turnTowards(p, p.vx / sp, p.vy / sp);
     }
 
     if (this.stickyOn) this.stickyRelease(alive, dt);
@@ -899,6 +905,10 @@ export class Game {
     if (holder && holder !== p && holder.team === p.team && plan === 'chase') plan = 'support';
     const carry = holder === p;
     const steal = !!holder && holder.team !== p.team && plan === 'chase';
+    // A pass is on its way: the receiver runs to meet it, teammates leave it to them.
+    const passer = !holder && ball.passTo ? this.player(ball.passTo) : undefined;
+    const receive = passer === p;
+    if (passer && passer !== p && passer.team === p.team && plan === 'chase') plan = 'support';
     if (plan === 'defend') {
       // Keepers only rush out when the ball is close, and track it a little loosely.
       const guard = ffa ? lim - 80 : lim - 40;
@@ -949,12 +959,45 @@ export class Game {
       const g = this.enemyGoal(p, ball);
       tx = g.x;
       ty = g.y;
+      // Dribble round rivals standing in the way instead of running into them.
+      const gd = Math.hypot(g.x - p.x, g.y - p.y) || 1;
+      const fx = (g.x - p.x) / gd, fy = (g.y - p.y) / gd;
+      for (const o of this.players) {
+        if (o.team === p.team || !this.isAlive(o)) continue;
+        const ox = o.x - p.x, oy = o.y - p.y;
+        const ahead = ox * fx + oy * fy, side = -ox * fy + oy * fx;
+        if (ahead > 0 && ahead < 140 && Math.abs(side) < 60) {
+          const dir = side >= 0 ? -1 : 1; // step to the other side of the rival
+          tx = p.x + fx * 80 - fy * dir * 90;
+          ty = p.y + fy * 80 + fx * dir * 90;
+          break;
+        }
+      }
+    } else if (receive) {
+      tx = ball.x + ball.vx * 10;
+      ty = ball.y + ball.vy * 10;
+    } else if (holder && holder.team === p.team && p.role !== 'keeper' && !ffa) {
+      // A teammate has the sticky ball: run into space ahead of it, in its own lane, away from rivals.
+      const g = this.enemyGoal(p, ball);
+      const gd = Math.hypot(g.x - holder.x, g.y - holder.y) || 1;
+      const fx = (g.x - holder.x) / gd, fy = (g.y - holder.y) / gd;
+      const mates = this.players.filter(m => m.team === p.team && m.role === 'attacker' && m !== holder);
+      const idx = mates.filter(m => m.num < p.num).length;
+      const lane = [1, -1, 0.5, -0.5][idx % 4];
+      const ahead = Math.min(PHYS.STICKY_SUPPORT_AHEAD, gd - 60);
+      tx = holder.x + fx * ahead - fy * lane * PHYS.STICKY_SUPPORT_WIDE;
+      ty = holder.y + fy * ahead + fx * lane * PHYS.STICKY_SUPPORT_WIDE;
+      for (const o of this.players) {
+        if (o.team === p.team) continue;
+        const ox = tx - o.x, oy = ty - o.y, od = Math.hypot(ox, oy);
+        if (od < 90 && od > 0.01) { tx += (ox / od) * (90 - od); ty += (oy / od) * (90 - od); }
+      }
     } else if (steal) {
       tx = ball.x;
       ty = ball.y;
     }
 
-    if (ffa && plan !== 'defend' && !carry) {
+    if (ffa && plan !== 'defend' && !carry && !receive) {
       // Never wander further than half the pitch from our own goal.
       const tAlong = (tx - A.CX) * n.x + (ty - A.CY) * n.y;
       if (tAlong < -FFA_REACH) {
@@ -965,7 +1008,7 @@ export class Game {
 
     // Don't bump the ball towards our own goal on the way: if it sits between us and our
     // goal and we're about to touch it, step round it instead.
-    if (!carry && !steal) {
+    if (!carry && !steal && !receive) {
       const bx = ball.x - p.x, by = ball.y - p.y;
       const bd = Math.hypot(bx, by) || 1;
       const ownward = (bx * n.x + by * n.y) / bd;
@@ -1217,6 +1260,7 @@ export class Game {
     if (b.lastTouch !== p.id) b.prevTouch = b.lastTouch;
     b.lastTouch = p.id;
     if (h) h.chargeMs = -1;
+    b.passTo = null;
     b.holder = p.id;
     b.holdMs = 0;
     p.chargeMs = -1; // turbo already held when grabbing doesn't charge: press it again
@@ -1230,19 +1274,43 @@ export class Game {
    */
   private stickyRelease(alive: SimPlayer[], dt: number) {
     for (const b of this.balls) {
+      if (b.passTo && (b.passMs -= dt) <= 0) b.passTo = null;
       if (!b.holder) continue;
       const h = alive.find(p => p.id === b.holder);
       if (!h) { b.holder = null; continue; }
       b.holdMs += dt;
       if (h.isBot) {
+        h.aimMs = Math.max(0, h.aimMs - dt);
         const g = this.enemyGoal(h, b);
         const gd = Math.hypot(g.x - h.x, g.y - h.y) || 1;
         const facing = (h.hx * (g.x - h.x) + h.hy * (g.y - h.y)) / gd;
-        if ((gd < PHYS.STICKY_BOT_RANGE && facing > 0.85 && b.holdMs >= PHYS.STICKY_BOT_MIN_HOLD_MS) || b.holdMs >= PHYS.STICKY_BOT_HOLD_MS) {
-          h.hx = (g.x - h.x) / gd;
-          h.hy = (g.y - h.y) / gd;
-          this.shoot(b, h, 1);
+        if (gd < PHYS.STICKY_BOT_RANGE && facing > 0.6 && b.holdMs >= PHYS.STICKY_BOT_MIN_HOLD_MS) {
+          this.aimShot(b, h, g.x, g.y, 1);
+          continue;
         }
+        // Tiki-taka: under pressure, or after a short carry, pass to the best open teammate.
+        // Pressed within shooting range, shoot instead (turning to the goal).
+        if (b.holdMs >= PHYS.STICKY_PASS_MIN_MS) {
+          const pressed = alive.some(o => o.team !== h.team && Math.hypot(o.x - h.x, o.y - h.y) < PHYS.STICKY_PRESSURE);
+          if (pressed && gd < PHYS.STICKY_BOT_RANGE) {
+            this.aimShot(b, h, g.x, g.y, 1);
+            continue;
+          }
+          if (pressed || b.holdMs >= PHYS.STICKY_PASS_MS) {
+            const mate = this.passTarget(h, b, alive, g, pressed);
+            if (mate) {
+              // Lead the receiver a little so the ball meets it on the run.
+              const lx = mate.x + mate.vx * 8, ly = mate.y + mate.vy * 8;
+              const d = Math.hypot(lx - h.x, ly - h.y) || 1;
+              if (this.aimShot(b, h, lx, ly, d > 300 ? 0.3 : 0)) {
+                b.passTo = mate.id;
+                b.passMs = 1500;
+              }
+              continue;
+            }
+          }
+        }
+        if (b.holdMs >= PHYS.STICKY_BOT_HOLD_MS) this.aimShot(b, h, g.x, g.y, 1);
         continue;
       }
       const down = h.input.boost;
@@ -1258,6 +1326,25 @@ export class Game {
       p.boostHeld = p.input.boost;
       if (!this.balls.some(b => b.holder === p.id)) p.chargeMs = -1;
     }
+  }
+
+  /**
+   * Bot carrier: turn towards (tx, ty) at TURN_RATE (the ball swings round with it) and release
+   * once facing within STICKY_AIM. Returns true when the ball was released.
+   */
+  private aimShot(b: SimBall, h: SimPlayer, tx: number, ty: number, power: number) {
+    const d = Math.hypot(tx - h.x, ty - h.y) || 1;
+    const dx = (tx - h.x) / d, dy = (ty - h.y) / d;
+    if (h.hx * dx + h.hy * dy >= Math.cos(PHYS.STICKY_AIM)) {
+      h.hx = dx;
+      h.hy = dy;
+      h.aimMs = 0;
+      this.shoot(b, h, power);
+      return true;
+    }
+    turnTowards(h, dx, dy);
+    h.aimMs = 50;
+    return false;
   }
 
   /**
@@ -1280,6 +1367,35 @@ export class Game {
     b.vy = h.hy * force + h.vy * 0.4;
     b.ghost = PHYS.STICKY_RELEASE_GHOST;
     this.events.push({ k: 'kick', x: b.x, y: b.y, team: h.team });
+  }
+
+  /**
+   * Sticky Ball: the teammate a bot carrier should pass to, or none. Only open teammates count
+   * (no rival near the pass line or the receiver). Prefers teammates nearer the goal; under
+   * pressure any open one will do, a back pass included.
+   */
+  private passTarget(h: SimPlayer, b: SimBall, alive: SimPlayer[], goal: { x: number; y: number }, pressed: boolean) {
+    const rivals = alive.filter(o => o.team !== h.team);
+    const myGoalDist = Math.hypot(goal.x - h.x, goal.y - h.y);
+    let best: SimPlayer | undefined, bestScore = -Infinity;
+    for (const m of alive) {
+      if (m === h || m.team !== h.team || m.frozenMs > 0) continue;
+      const dx = m.x - b.x, dy = m.y - b.y;
+      const d = Math.hypot(dx, dy);
+      if (d < PHYS.STICKY_PASS_MIN || d > PHYS.STICKY_PASS_MAX) continue;
+      let open = Infinity;
+      for (const o of rivals) {
+        // Distance from the rival to the pass line (segment ball -> receiver), and to the receiver.
+        const t = clamp(((o.x - b.x) * dx + (o.y - b.y) * dy) / (d * d), 0, 1);
+        open = Math.min(open, Math.hypot(o.x - (b.x + dx * t), o.y - (b.y + dy * t)) - o.r);
+      }
+      if (open < PHYS.STICKY_OPEN) continue;
+      const gain = myGoalDist - Math.hypot(goal.x - m.x, goal.y - m.y);
+      if (!pressed && gain < PHYS.STICKY_PASS_GAIN) continue; // without pressure only a clearly better spot
+      const score = gain + Math.min(open, 120) * 0.8 - d * 0.25 - (m.role === 'keeper' ? 120 : 0);
+      if (score > bestScore) { bestScore = score; best = m; }
+    }
+    return best;
   }
 
   /** Centre of the nearest open goal p attacks, seen from the ball. */
