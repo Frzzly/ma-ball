@@ -1,14 +1,10 @@
 <script lang="ts">
-  import { POWERUPS, POWER_TYPES, RULES, teamColor, type MatchView, type Mode, type PowerType } from '@maball/shared';
-  import { teamName } from '../lib/labels';
+  import { POWERUPS, POWER_TYPES, RULES, type MatchView, type PowerType } from '@maball/shared';
 
   let { view, compact = false, corner = false }: { view: MatchView; compact?: boolean; corner?: boolean } = $props();
 
-  const mode = $derived(view.mode as Mode);
   const active = $derived(view.power ? (view.power as PowerType) : null);
   const def = $derived(active ? POWERUPS[active] : null);
-  const ownerColor = $derived(view.powerTeam >= 0 ? teamColor(mode, view.powerTeam) : '#8b98a9');
-  const owner = $derived(view.powerTeam >= 0 ? teamName(view, view.powerTeam) : '');
   const left = $derived(Math.ceil(view.powerMs / 1000));
   const next = $derived(Math.ceil(view.eventMs / 1000));
   /** Announced next power (the last EVENT_WARN_MS before it starts). */
@@ -40,7 +36,6 @@
       {/if}
       <span class="ml-auto" class:text-accent={!def && next <= 3}>{def ? left : next}s</span>
     </div>
-    {#if def}<p class="truncate text-xs" style:color={ownerColor}>{owner}</p>{/if}
     <div class="absolute inset-x-0 bottom-0 h-[3px] bg-raised">
       <div class="h-full" style:width="{Math.max(0, Math.min(1, progress)) * 100}%" style:background-color={def?.color ?? '#3be38a'}></div>
     </div>
@@ -56,7 +51,7 @@
         {@render symbol(def, 20)}
         <span class="shrink-0 font-display font-bold whitespace-nowrap" style:color={def.color}>{def.label}</span>
         <span class="min-w-0 truncate text-muted">{def.desc}</span>
-        <span class="ml-auto shrink-0 font-semibold tabular" style:color={ownerColor}>{owner} · {left}s</span>
+        <span class="ml-auto shrink-0 font-semibold tabular">{left}s</span>
       </div>
     {:else}
       <div class="flex items-center justify-between text-muted">
@@ -84,9 +79,7 @@
               <span class="font-display text-[20px] leading-tight font-bold" style:color={def.color}>{def.label}</span>
             </div>
             <p class="mt-2 text-[13px] leading-snug text-text">{def.desc}</p>
-            <p class="mt-1.5 text-[12.5px] text-muted">
-              For <b style:color={ownerColor}>{owner}</b>
-            </p>
+            <p class="mt-1.5 text-[12.5px] text-muted">Affects everyone</p>
           </div>
         {/key}
         <div class="mt-3 flex items-center gap-2">
@@ -109,7 +102,7 @@
         <div class="mt-3 h-1.5 overflow-hidden rounded-full bg-raised">
           <div class="h-full rounded-full bg-accent transition-[width] duration-100" style:width="{Math.max(0, progress) * 100}%"></div>
         </div>
-        <p class="mt-2 text-[12px] text-faint">A random power goes to the team that touched the ball last. Mirror and Ice hit the other teams.</p>
+        <p class="mt-2 text-[12px] text-faint">A random power. It affects every player alike.</p>
       {/if}
     </section>
 

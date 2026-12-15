@@ -1,5 +1,5 @@
 import {
-  ARENAS, MAX_TEAM_SIZE, PHYS, POWERUPS, POWER_TYPES, RULES, SIDE_NORMAL, TEAM_SIDES, TICK_MS,
+  ARENAS, MAX_TEAM_SIZE, PHYS, POWER_TYPES, RULES, SIDE_NORMAL, TEAM_SIDES, TICK_MS,
   DEFAULT_RULES, TARGET_MAX, TARGET_MIN, quadrant, quadrantSides, sideOwner, sideLimits, wallDist,
   type ArenaDef, type Limits, type MatchRules, type Mode, type PowerType, type Side,
 } from './constants.ts';
@@ -1037,9 +1037,8 @@ export class Game {
     this.events.push({ k: 'power', type, x: main.x, y: main.y, team: ownerTeam, owner: owner?.id ?? null });
   }
 
-  /** Effects of the active power on one robot (FX_* flags). Rival powers spare the owner team. */
-  fxOf(p: { team: number }): number {
-    if (!this.power || !POWERUPS[this.power].rivals || p.team === this.powerTeam) return 0;
+  /** Effects of the active power on one robot (FX_* flags). Powers hit every robot alike. */
+  fxOf(_p: { team: number }): number {
     return this.power === 'MIRROR' ? FX_MIRROR : this.power === 'ICE' ? FX_ICE : 0;
   }
 

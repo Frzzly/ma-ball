@@ -206,9 +206,9 @@ export type PowerType = 'TRIPLE' | 'HYPER' | 'BLINK' | 'GIANT' | 'STICKY' | 'PHA
 
 /**
  * `path` is a 24×24 stroke icon (rendered in the UI); `icon` is a text fallback.
- * `rivals`: the power hits the teams that don't own it (the owner team is immune).
+ * Every power affects everyone alike, so none of them hands one team the match.
  */
-export const POWERUPS: Record<PowerType, { label: string; icon: string; color: string; desc: string; path: string; rivals?: boolean }> = {
+export const POWERUPS: Record<PowerType, { label: string; icon: string; color: string; desc: string; path: string }> = {
   TRIPLE: {
     label: 'Triple Ball', icon: '⚡', color: '#F472B6', desc: 'The ball splits into three. Any of them can score.',
     path: 'M16 7a4 4 0 1 1-8 0a4 4 0 1 1 8 0M11 16.5a4 4 0 1 1-8 0a4 4 0 1 1 8 0M21 16.5a4 4 0 1 1-8 0a4 4 0 1 1 8 0',
@@ -226,7 +226,7 @@ export const POWERUPS: Record<PowerType, { label: string; icon: string; color: s
     path: 'M17 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0M3 8V3h5M21 8V3h-5M3 16v5h5M21 16v5h-5',
   },
   STICKY: {
-    label: 'Sticky Ball', icon: '🧲', color: '#FACC15', desc: 'The ball sticks to whoever touches it. Steal it by touching the ball; turbo shoots.',
+    label: 'Sticky Ball', icon: '🧲', color: '#FACC15', desc: 'The ball sticks to whoever touches it. Touch the ball to steal it; turbo shoots.',
     path: 'M6 4v8a6 6 0 0 0 12 0V4h-4v8a2 2 0 0 1-4 0V4zM6 8h4M14 8h4',
   },
   PHASE: {
@@ -234,11 +234,11 @@ export const POWERUPS: Record<PowerType, { label: string; icon: string; color: s
     path: 'M14 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0M20 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0',
   },
   MIRROR: {
-    label: 'Mirror Controls', icon: '🔄', color: '#E879F9', desc: 'Rival controls are reversed: up is down, left is right.', rivals: true,
+    label: 'Mirror Controls', icon: '🔄', color: '#E879F9', desc: "Everyone's controls are reversed: up is down, left is right.",
     path: 'M4 8h13l-3-3M20 16H7l3 3',
   },
   ICE: {
-    label: 'Ice Rink', icon: '❄️', color: '#7DD3FC', desc: 'Rivals slide like on ice: slow to start, slow to stop.', rivals: true,
+    label: 'Ice Rink', icon: '❄️', color: '#7DD3FC', desc: 'Everyone slides like on ice: slow to start, slow to stop.',
     path: 'M12 2v20M4 7l16 10M4 17l16-10M9 3l3 3 3-3M9 21l3-3 3 3',
   },
 };

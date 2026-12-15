@@ -81,13 +81,7 @@
       roundWinner = e.winner;
     } else if (e.k === 'power') {
       const def = POWERUPS[e.type];
-      const me = v.players.find(p => p.id === session.myId && p.inMatch);
-      let sub = def.desc;
-      if (def.rivals && me) {
-        sub = me.team === e.team ? `You're immune · ${teamName(v, e.team)} owns it`
-          : e.type === 'MIRROR' ? 'Your controls are reversed!' : "You're on ice!";
-      } else if (def.rivals) sub = `For ${teamName(v, e.team)}`;
-      started = { label: def.label, sub, color: def.color, path: def.path };
+      started = { label: def.label, sub: def.desc, color: def.color, path: def.path };
       later(() => (started = null), 1900);
     } else if (e.k === 'go') {
       go = true;
