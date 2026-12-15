@@ -135,8 +135,18 @@ export const PHYS = {
   STICKY_STEAL_CD: 30,
   /** Sticky Ball: ticks after a release before anyone can grab it again. */
   STICKY_RELEASE_GHOST: 12,
-  /** Sticky Ball: bots shoot after holding this long. */
-  STICKY_BOT_HOLD_MS: 700,
+  /** Sticky Ball: turbo tapped shorter than this passes (KICK); held longer is a power shot. */
+  STICKY_TAP_MS: 250,
+  /** Sticky Ball: a power shot is fully charged (KICK_POWER × STICKY_CHARGE_MULT) after this. */
+  STICKY_CHARGE_MS: 1000,
+  STICKY_CHARGE_MULT: 1.3,
+  /** Sticky Ball: bots shoot within this range of the goal, or after holding STICKY_BOT_HOLD_MS. */
+  STICKY_BOT_RANGE: 300,
+  STICKY_BOT_HOLD_MS: 1800,
+  /** Sticky Ball: bots carry the ball at least this long before shooting. */
+  STICKY_BOT_MIN_HOLD_MS: 450,
+  /** Most a robot's facing (where a Sticky Ball sits) turns per tick, in radians. */
+  TURN_RATE: 0.22,
   BOOST_DRAIN: 1.4,
   BOOST_REGEN: 0.55,
   BOT_SPEED: 0.9,
@@ -253,7 +263,7 @@ export const POWERUPS: Record<PowerType, { label: string; icon: string; color: s
     path: 'M17 12a5 5 0 1 1-10 0a5 5 0 1 1 10 0M3 8V3h5M21 8V3h-5M3 16v5h5M21 16v5h-5',
   },
   STICKY: {
-    label: 'Sticky Ball', icon: '🧲', color: '#FACC15', desc: 'The ball sticks to whoever touches it. Touch the ball to steal it; turbo shoots.',
+    label: 'Sticky Ball', icon: '🧲', color: '#FACC15', desc: 'The ball sticks to whoever touches it. Touch the ball to steal it. Tap turbo to pass, hold it for a power shot.',
     path: 'M6 4v8a6 6 0 0 0 12 0V4h-4v8a2 2 0 0 1-4 0V4zM6 8h4M14 8h4',
   },
   PHASE: {

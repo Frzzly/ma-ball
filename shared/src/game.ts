@@ -35,8 +35,10 @@ export interface SimPlayer {
   /** Last direction the robot moved in (unit vector): where a Sticky Ball sits. */
   hx: number;
   hy: number;
-  /** Turbo was held last tick (Sticky Ball shoots on a fresh press). */
+  /** Turbo was held last tick (Sticky Ball shoots on release). */
   boostHeld: boolean;
+  /** Sticky Ball: ms turbo has been held for a shot (-1 = not charging). */
+  chargeMs: number;
 }
 
 export interface SimBall {
@@ -62,6 +64,10 @@ export interface SimBall {
 /** Per-robot power-up effects (bit flags), shared with clients for prediction and drawing. */
 export const FX_MIRROR = 1;
 export const FX_ICE = 2;
+/** Carrying a Sticky Ball: turbo charges a shot instead of boosting. */
+export const FX_CARRY = 4;
+/** Charging a Sticky Ball power shot (turbo held past STICKY_TAP_MS). */
+export const FX_CHARGE = 8;
 
 export type GameEvent =
   | { k: 'kick'; x: number; y: number; team: number }
@@ -131,6 +137,18 @@ export function clampToArena(a: ArenaDef, p: { x: number; y: number; r: number }
   }
 }
 
+/** Turn a robot's facing towards (dx, dy) (unit vector) by at most TURN_RATE per tick. */
+export function turnTowards(p: { hx: number; hy: number }, dx: number, dy: number) {
+  const cur = Math.atan2(p.hy, p.hx);
+  const want = Math.atan2(dy, dx);
+  let d = want - cur;
+  if (d > Math.PI) d -= 2 * Math.PI;
+  else if (d < -Math.PI) d += 2 * Math.PI;
+  const a = cur + Math.max(-PHYS.TURN_RATE, Math.min(PHYS.TURN_RATE, d));
+  p.hx = Math.cos(a);
+  p.hy = Math.sin(a);
+}
+
 /** Robot top speed (px/tick) without boost, per mode. */
 export function playerSpeed(mode: Mode) {
   return mode === 'team' ? PHYS.TEAM_PLAYER_SPEED : PHYS.PLAYER_SPEED;
@@ -152,7 +170,7 @@ export function applyHumanInput(p: { vx: number; vy: number; boost: number; inpu
   const x = p.input.x * flip, y = p.input.y * flip;
   const mag = Math.hypot(x, y);
   const moving = mag > 0.01;
-  const boosting = boost && p.boost > 5;
+  const boosting = boost && p.boost > 5 && !(fx & FX_CARRY);
   const mult = mode === 'team' ? PHYS.TEAM_BOOST_MULT : PHYS.BOOST_MULT;
   const pace = playerSpeed(mode) * (boosting ? mult : 1);
   if (boosting && moving) p.boost = Math.max(0, p.boost - PHYS.BOOST_DRAIN);
@@ -391,6 +409,7 @@ export class Game {
         hx: 1,
         hy: 0,
         boostHeld: false,
+        chargeMs: -1,
       };
     });
     this.teamWins = new Array(this.teamCount).fill(0);
@@ -420,16 +439,23 @@ export class Game {
 
   private chasers = new WeakMap<SimBall, Map<number, SimPlayer>>();
 
-  private kickoff(countdownMs: number) {
+  /**
+   * fresh (new round): power-ups start over. After a goal the power-up clock keeps running,
+   * so a goal neither cuts the active power short nor pushes the next one back.
+   */
+  private kickoff(countdownMs: number, fresh = true) {
     const A = this.A;
     this.lim = sideLimits(A, this.mode, this.teamHp);
-    this.clearPower();
-    this.eventMs = RULES.EVENT_INTERVAL_MS;
+    if (fresh) {
+      this.clearPower();
+      this.eventMs = RULES.EVENT_INTERVAL_MS;
+    }
     // Team Up kicks off along the pitch (towards a goal); FFA in any direction.
     const ang = this.mode === 'team'
       ? (Math.random() < 0.5 ? 0 : Math.PI) + (Math.random() - 0.5) * 0.9
       : Math.random() * Math.PI * 2;
     this.balls = [this.newBall(A.CX, A.CY, ang, PHYS.BALL_START_SPEED)];
+    if (this.power === 'GIANT') this.balls[0].r = PHYS.BALL_R_GIANT;
 
     const bySide = new Map<Side, SimPlayer[]>();
     for (const p of this.players) {
@@ -562,7 +588,7 @@ export class Game {
     for (const p of alive) {
       stepRobot(A, p, this.lim, this.fxOf(p));
       const sp = Math.hypot(p.vx, p.vy);
-      if (sp > 0.3) { p.hx = p.vx / sp; p.hy = p.vy / sp; }
+      if (sp > 0.3) turnTowards(p, p.vx / sp, p.vy / sp);
     }
 
     if (this.stickyOn) this.stickyRelease(alive, dt);
@@ -841,8 +867,14 @@ export class Game {
     let tx: number, ty: number;
     // Team Up: only keepers defend. (Letting every attacker fall back created scrums that pinned
     // the ball.) 1-vs-all: every bot guards its own goal but plays out whenever it's safe.
-    const plan = ffa ? this.ffaPlan(p, ball, bAlong, lim)
+    let plan = ffa ? this.ffaPlan(p, ball, bAlong, lim)
       : p.role === 'keeper' ? 'defend' : this.isChaser(p, ball) ? 'chase' : 'support';
+    // Sticky Ball: carry it straight at the goal; leave a teammate's ball alone; go right at a
+    // rival carrier's ball to steal it (no circling round it, that made bots twitch).
+    const holder = this.stickyOn && ball.holder ? this.player(ball.holder) : undefined;
+    if (holder && holder !== p && holder.team === p.team && plan === 'chase') plan = 'support';
+    const carry = holder === p;
+    const steal = !!holder && holder.team !== p.team && plan === 'chase';
     if (plan === 'defend') {
       // Keepers only rush out when the ball is close, and track it a little loosely.
       const guard = ffa ? lim - 80 : lim - 40;
@@ -889,7 +921,16 @@ export class Game {
       }
     }
 
-    if (ffa && plan !== 'defend') {
+    if (carry) {
+      const g = this.enemyGoal(p, ball);
+      tx = g.x;
+      ty = g.y;
+    } else if (steal) {
+      tx = ball.x;
+      ty = ball.y;
+    }
+
+    if (ffa && plan !== 'defend' && !carry) {
       // Never wander further than half the pitch from our own goal.
       const tAlong = (tx - A.CX) * n.x + (ty - A.CY) * n.y;
       if (tAlong < -FFA_REACH) {
@@ -900,7 +941,7 @@ export class Game {
 
     // Don't bump the ball towards our own goal on the way: if it sits between us and our
     // goal and we're about to touch it, step round it instead.
-    {
+    if (!carry && !steal) {
       const bx = ball.x - p.x, by = ball.y - p.y;
       const bd = Math.hypot(bx, by) || 1;
       const ownward = (bx * n.x + by * n.y) / bd;
@@ -994,7 +1035,7 @@ export class Game {
     if (alive.length > 1) {
       const lead = this.suddenDeath ? this.leader() : -1;
       if (lead >= 0) this.endRound(lead);
-      else this.kickoff(1000);
+      else this.kickoff(1000, false);
       return;
     }
     this.endRound(alive[0] ?? -1);
@@ -1133,8 +1174,14 @@ export class Game {
   }
 
   /** Effects of the active power on one robot (FX_* flags). Powers hit every robot alike. */
-  fxOf(_p: { team: number }): number {
-    return this.power === 'MIRROR' ? FX_MIRROR : this.power === 'ICE' ? FX_ICE : 0;
+  fxOf(p: { id: string; team: number }): number {
+    let fx = this.power === 'MIRROR' ? FX_MIRROR : this.power === 'ICE' ? FX_ICE : 0;
+    if (this.balls.some(b => b.holder === p.id)) {
+      fx |= FX_CARRY;
+      const sp = this.players.find(q => q.id === p.id);
+      if (sp && sp.chargeMs >= PHYS.STICKY_TAP_MS) fx |= FX_CHARGE;
+    }
+    return fx;
   }
 
   /** Sticky Ball contact: grab a free ball, or steal it from a rival holder. */
@@ -1147,42 +1194,66 @@ export class Game {
     }
     if (b.lastTouch !== p.id) b.prevTouch = b.lastTouch;
     b.lastTouch = p.id;
+    if (h) h.chargeMs = -1;
     b.holder = p.id;
     b.holdMs = 0;
-    p.boostHeld = p.input.boost; // turbo already held when grabbing doesn't shoot at once
+    p.chargeMs = -1; // turbo already held when grabbing doesn't charge: press it again
+    p.boostHeld = p.input.boost;
     this.events.push({ k: 'kick', x: b.x, y: b.y, team: p.team });
   }
 
-  /** Sticky Ball: humans shoot on a fresh turbo press, bots after a short hold. */
+  /**
+   * Sticky Ball shots. Humans: tap turbo to pass (released before STICKY_TAP_MS), hold it for a
+   * power shot that charges up to STICKY_CHARGE_MS. Bots: shoot near the goal or after a while.
+   */
   private stickyRelease(alive: SimPlayer[], dt: number) {
     for (const b of this.balls) {
       if (!b.holder) continue;
       const h = alive.find(p => p.id === b.holder);
       if (!h) { b.holder = null; continue; }
       b.holdMs += dt;
-      const press = h.input.boost && !h.boostHeld;
-      if (h.isBot ? b.holdMs >= PHYS.STICKY_BOT_HOLD_MS : press) {
-        if (h.isBot) {
-          const g = this.enemyGoal(h, b);
-          const gd = Math.hypot(g.x - h.x, g.y - h.y) || 1;
+      if (h.isBot) {
+        const g = this.enemyGoal(h, b);
+        const gd = Math.hypot(g.x - h.x, g.y - h.y) || 1;
+        const facing = (h.hx * (g.x - h.x) + h.hy * (g.y - h.y)) / gd;
+        if ((gd < PHYS.STICKY_BOT_RANGE && facing > 0.85 && b.holdMs >= PHYS.STICKY_BOT_MIN_HOLD_MS) || b.holdMs >= PHYS.STICKY_BOT_HOLD_MS) {
           h.hx = (g.x - h.x) / gd;
           h.hy = (g.y - h.y) / gd;
+          this.shoot(b, h, 1);
         }
-        this.shoot(b, h);
+        continue;
+      }
+      const down = h.input.boost;
+      if (down && !h.boostHeld) h.chargeMs = 0;
+      else if (down && h.chargeMs >= 0) h.chargeMs += dt;
+      else if (!down && h.boostHeld && h.chargeMs >= 0) {
+        const held = h.chargeMs;
+        h.chargeMs = -1;
+        this.shoot(b, h, held < PHYS.STICKY_TAP_MS ? 0 : Math.min(1, (held - PHYS.STICKY_TAP_MS) / (PHYS.STICKY_CHARGE_MS - PHYS.STICKY_TAP_MS)));
       }
     }
-    for (const p of alive) p.boostHeld = p.input.boost;
+    for (const p of alive) {
+      p.boostHeld = p.input.boost;
+      if (!this.balls.some(b => b.holder === p.id)) p.chargeMs = -1;
+    }
   }
 
-  /** Release a held ball with a power kick in the holder's heading. */
-  private shoot(b: SimBall, h: SimPlayer | undefined) {
+  /**
+   * Release a held ball in the holder's heading. power: 0 = pass (KICK); above 0 a power shot,
+   * from KICK_POWER up to KICK_POWER × STICKY_CHARGE_MULT at 1. Undefined = KICK_POWER.
+   */
+  private shoot(b: SimBall, h: SimPlayer | undefined, power?: number) {
     b.holder = null;
     b.holdMs = 0;
     if (!h) return;
+    h.chargeMs = -1;
     const off = h.r + b.r + 1;
     b.x = h.x + h.hx * off;
     b.y = h.y + h.hy * off;
-    const force = this.power === 'HYPER' ? PHYS.KICK_HYPER : PHYS.KICK_POWER;
+    const shot = power === undefined ? PHYS.KICK_POWER
+      : power <= 0 ? PHYS.KICK
+      : PHYS.KICK_POWER * (1 + (PHYS.STICKY_CHARGE_MULT - 1) * power);
+    const force = this.power === 'HYPER' ? Math.max(PHYS.KICK_HYPER, shot) : shot;
     b.vx = h.hx * force + h.vx * 0.4;
     b.vy = h.hy * force + h.vy * 0.4;
     b.ghost = PHYS.STICKY_RELEASE_GHOST;

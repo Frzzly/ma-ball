@@ -1,5 +1,5 @@
 import {
-  ARENAS, FX_ICE, FX_MIRROR, POWERUPS, quadrantSides, sideLimits, sideOwner, teamColor,
+  ARENAS, FX_CHARGE, FX_ICE, FX_MIRROR, POWERUPS, quadrantSides, sideLimits, sideOwner, teamColor,
   type Limits,
   type ArenaDef, type GameEvent, type Mode, type PowerType, type Side,
 } from '@maball/shared';
@@ -476,6 +476,17 @@ export class Renderer {
       ctx.shadowColor = POWERUPS.ICE.color;
       ctx.shadowBlur = 12;
       ctx.globalAlpha = 0.75 + 0.25 * Math.sin(now / 180);
+      ctx.stroke();
+    }
+    if (fx & FX_CHARGE) {
+      // Charging a Sticky Ball power shot: a fast-pulsing double ring.
+      const pulse = 0.5 + 0.5 * Math.sin(now / 45);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r + 7 + pulse * 5, 0, Math.PI * 2);
+      ctx.lineWidth = 2 + pulse * 2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.shadowColor = POWERUPS.STICKY.color;
+      ctx.shadowBlur = 20;
       ctx.stroke();
     }
     if (sticky && balls.some(b => Math.hypot(b.x - p.x, b.y - p.y) < p.r + b.r + 4)) {

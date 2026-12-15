@@ -98,7 +98,7 @@
       </div>
       <p class="mt-1.5 text-[12px] text-faint">
         {view.sticky
-          ? 'The ball always sticks to whoever touches it. Touch the ball to steal it; turbo shoots. Other power-ups still come and go.'
+          ? 'The ball always sticks to whoever touches it. Touch the ball to steal it. Tap turbo to pass, hold it for a power shot. Other power-ups still come and go.'
           : 'The ball bounces off robots. Power-ups come and go.'}
       </p>
     </div>
