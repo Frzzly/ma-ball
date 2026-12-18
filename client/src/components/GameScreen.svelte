@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import type { Session } from '../lib/session.svelte';
   import { Renderer } from '../lib/renderer';
+  import { MANUAL_MAX, MANUAL_MIN } from '../lib/camera';
   import { bindKeyboard, view as inputView } from '../lib/input';
   import { sfx } from '../lib/audio';
   import type { Mode } from '@maball/shared';
@@ -26,6 +27,22 @@
   let cw = $state(320);
   let ch = $state(320);
   let refit = () => {};
+  let renderer: Renderer | undefined;
+  const ZOOM_KEY = 'maball:zoom';
+  let zoomPct = $state(100);
+  function setZoom(m: number) {
+    if (!renderer) return;
+    m = Math.min(MANUAL_MAX, Math.max(MANUAL_MIN, m));
+    renderer.cam.manual = m;
+    zoomPct = Math.round(m * 100);
+    try { localStorage.setItem(ZOOM_KEY, String(m)); } catch { /* storage may be blocked */ }
+  }
+  const zoomBy = (dir: number) => setZoom((renderer?.cam.manual ?? 1) * (dir > 0 ? 1.2 : 1 / 1.2));
+  function onWheel(e: WheelEvent) {
+    if (mode !== 'team') return;
+    e.preventDefault();
+    zoomBy(e.deltaY < 0 ? 1 : -1);
+  }
   /** Narrowest a landscape control column may get (matches main.touchSides > aside). */
   const SIDE_MIN = 120;
 
@@ -102,6 +119,11 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (mode === 'team' && !e.repeat && !menuOpen) {
+      if (e.key === '+' || e.key === '=') return zoomBy(1);
+      if (e.key === '-' || e.key === '_') return zoomBy(-1);
+      if (e.key === '0') return setZoom(1);
+    }
     if (e.key !== 'Escape' || e.repeat) return;
     e.preventDefault();
     togglePause();
@@ -116,7 +138,9 @@
   });
 
   onMount(() => {
-    const renderer = new Renderer(canvas);
+    renderer = new Renderer(canvas);
+    renderer.follow = coarse;
+    try { setZoom(Number(localStorage.getItem(ZOOM_KEY)) || 1); } catch { setZoom(1); }
     const unbindKeys = bindKeyboard();
 
     const fit = () => {
@@ -125,29 +149,34 @@
         return;
       }
       const m = (session.view?.mode ?? 'ffa') as Mode;
-      let w: number, aspect: number, rotated: boolean;
+      let avW: number, avH: number, rotated: boolean;
       if (sideControls) {
         // The arena takes what the two control columns leave over.
         const r = arena.getBoundingClientRect();
         const cs = getComputedStyle(arena);
         const px = (v: string) => parseFloat(v) || 0;
-        const height = r.height - px(cs.paddingTop) - px(cs.paddingBottom);
-        const width = r.width - px(cs.paddingLeft) - px(cs.paddingRight) - 2 * (SIDE_MIN + px(cs.columnGap));
+        avH = r.height - px(cs.paddingTop) - px(cs.paddingBottom);
+        avW = r.width - px(cs.paddingLeft) - px(cs.paddingRight) - 2 * (SIDE_MIN + px(cs.columnGap));
         rotated = false;
-        aspect = Renderer.aspect(m, false);
-        w = Math.max(160, Math.floor(Math.min(width, height * aspect)));
       } else {
         const r = stage.getBoundingClientRect();
+        avW = r.width;
+        avH = r.height;
         // The long Team Up pitch turns 90° on portrait screens so it stays big on phones.
         rotated = m === 'team' && r.height > r.width * 1.05;
-        aspect = Renderer.aspect(m, rotated);
-        w = Math.max(160, Math.floor(Math.min(r.width, r.height * aspect)));
       }
-      cw = w;
-      ch = Math.round(w / aspect);
+      if (m === 'team') {
+        // The camera decides what is visible: the canvas simply fills the space.
+        cw = Math.max(160, Math.floor(avW));
+        ch = Math.max(120, Math.floor(avH));
+      } else {
+        const aspect = Renderer.aspect(m, rotated);
+        cw = Math.max(160, Math.floor(Math.min(avW, avH * aspect)));
+        ch = Math.round(cw / aspect);
+      }
       inputView.rotated = rotated;
       // Phones: at most 1.5x pixels; full 2x retina costs a lot of fill rate for little gain.
-      renderer.configure(w, Math.min(coarse ? 1.5 : 2, window.devicePixelRatio || 1), m, rotated);
+      renderer!.configure(cw, ch, Math.min(coarse ? 1.5 : 2, window.devicePixelRatio || 1), m, rotated);
     };
     refit = fit;
     const ro = new ResizeObserver(fit);
@@ -159,7 +188,7 @@
       // Phone controllers buzz so players looking at the main screen get ready too.
       if (controller && (e.k === 'powerSoon' || e.k === 'power')) navigator.vibrate?.(e.k === 'power' ? [60, 40, 60] : 120);
       if (controller) return;
-      renderer.fx(e, (session.view?.mode ?? 'ffa') as Mode);
+      renderer?.fx(e, (session.view?.mode ?? 'ffa') as Mode);
       if (e.k === 'kick') sfx.kick();
       else if (e.k === 'wall') sfx.wall();
       else if (e.k === 'bumper') sfx.bumper();
@@ -175,7 +204,7 @@
       last = now;
       session.update(now);
       // The canvas is hidden in the lobby and on phone controllers: don't paint it there.
-      if (!controller && !inLobby) renderer.draw(session.frame(now), now, dt);
+      if (!controller && !inLobby) renderer?.draw(session.frame(now), now, dt);
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
@@ -243,10 +272,18 @@
         <Scoreboard {view} myId={session.myId} side="left" />
       </aside>
     {/if}
-    <div bind:this={stage} class="grid min-w-0 place-items-center {sideControls ? 'shrink-0' : 'flex-1'}" style:width={sideControls ? `${cw}px` : undefined}>
-      <div class="relative" style:width="{cw}px" style:height="{ch}px">
+    <div bind:this={stage} class="relative grid min-w-0 place-items-center {sideControls ? 'shrink-0' : 'flex-1'}" style:width={sideControls ? `${cw}px` : undefined}>
+      <!-- Team Up: the canvas fills the space (camera). 1 vs All: sized to the pitch. -->
+      <div class={mode === 'team' ? 'absolute inset-0' : 'relative'} style:width={mode === 'team' ? undefined : `${cw}px`} style:height={mode === 'team' ? undefined : `${ch}px`} onwheel={onWheel}>
         <canvas bind:this={canvas} class="block" style:width="{cw}px" style:height="{ch}px" aria-label="Match arena"></canvas>
         <Overlays {session} notice={!(mode === 'team' && !controller && !sideScores && !sideControls)} />
+        {#if mode === 'team' && playing}
+          <div class="absolute right-2 bottom-2 z-10 flex items-center gap-1 rounded-full border border-line bg-bg/70 px-1 py-0.5 text-[13px] text-muted">
+            <button class="h-7 w-7 rounded-full hover:bg-raised" aria-label="Zoom out" onclick={() => zoomBy(-1)}>−</button>
+            <button class="tabular h-7 min-w-10 rounded-full px-1 text-[11px] hover:bg-raised" aria-label="Automatic zoom" onclick={() => setZoom(1)}>{zoomPct === 100 ? 'Auto' : `${zoomPct}%`}</button>
+            <button class="h-7 w-7 rounded-full hover:bg-raised" aria-label="Zoom in" onclick={() => zoomBy(1)}>+</button>
+          </div>
+        {/if}
       </div>
       {#if showMenu}
         <PauseMenu {session} {canControl} {onexit} onclose={() => (menuOpen = false)} />

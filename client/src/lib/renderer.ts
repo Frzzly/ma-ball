@@ -4,6 +4,7 @@ import {
   type ArenaDef, type GameEvent, type Mode, type PowerType, type Side,
 } from '@maball/shared';
 import type { Frame, FramePlayer } from './session.svelte';
+import { Camera } from './camera';
 
 const SELF_HIGHLIGHT = '#ffffff';
 const FROZEN = '#93c5fd';
@@ -50,8 +51,11 @@ const EDGE_SIDE: (Side | null)[] = [2, null, 3, null, 0, null, 1, null];
 export class Renderer {
   private previous = new Map<string, {x: number; y: number; angle?: number; moved: number}>();
   private ctx: CanvasRenderingContext2D;
-  private pitch: HTMLCanvasElement = document.createElement('canvas');
-  private scale = 1;
+  readonly cam = new Camera();
+  /** Phones follow their own robot; everyone else frames all robots. */
+  follow = false;
+  /** Pitch rectangle currently on screen (x0, y0, x1, y1), for skipping what is off screen. */
+  private vis = [0, 0, 1, 1];
   private particles: Particle[] = [];
   private trails: { x: number; y: number }[][] = [];
   private shake = 0;
@@ -59,6 +63,7 @@ export class Renderer {
   private A: ArenaDef = ARENAS.ffa;
   private rotated = false;
   private cssW = 0;
+  private cssH = 0;
   private dpr = 1;
 
   constructor(private canvas: HTMLCanvasElement) {
@@ -71,29 +76,32 @@ export class Renderer {
     return rotated ? A.H / A.W : A.W / A.H;
   }
 
-  configure(cssW: number, dpr: number, mode: Mode, rotated: boolean) {
-    if (cssW === this.cssW && dpr === this.dpr && mode === this.mode && rotated === this.rotated) return;
+  /** The canvas fills cssW × cssH; the camera decides which part of the pitch it shows. */
+  configure(cssW: number, cssH: number, dpr: number, mode: Mode, rotated: boolean) {
+    if (cssW === this.cssW && cssH === this.cssH && dpr === this.dpr && mode === this.mode && rotated === this.rotated) return;
     this.cssW = cssW;
+    this.cssH = cssH;
     this.dpr = dpr;
     this.mode = mode;
     this.A = ARENAS[mode];
     this.rotated = rotated;
     this.trails = [];
-    const lw = rotated ? this.A.H : this.A.W;
-    const lh = rotated ? this.A.W : this.A.H;
-    const pxW = Math.max(1, Math.round(cssW * dpr));
-    this.scale = pxW / lw;
-    const pxH = Math.round(lh * this.scale);
-    this.canvas.width = this.pitch.width = pxW;
-    this.canvas.height = this.pitch.height = pxH;
-    this.paintPitch();
+    this.canvas.width = Math.max(1, Math.round(cssW * dpr));
+    this.canvas.height = Math.max(1, Math.round(cssH * dpr));
+    this.cam.reset();
   }
 
-  /** Map logical pitch coordinates to device pixels (with optional 90° rotation). */
+  /** Map pitch coordinates to device pixels through the camera (with optional 90° rotation). */
   private base(ctx: CanvasRenderingContext2D, ox = 0, oy = 0) {
-    const s = this.scale;
-    if (this.rotated) ctx.setTransform(0, s, -s, 0, this.A.H * s + ox, oy);
-    else ctx.setTransform(s, 0, 0, s, ox, oy);
+    const { x, y, zoom: z } = this.cam;
+    const w = this.canvas.width / 2 + ox, h = this.canvas.height / 2 + oy;
+    if (this.rotated) ctx.setTransform(0, z, -z, 0, w + z * y, h - z * x);
+    else ctx.setTransform(z, 0, 0, z, w - z * x, h - z * y);
+  }
+
+  /** CSS pixels per pitch unit. */
+  private get cssZoom() {
+    return this.cam.zoom / this.dpr;
   }
 
   /**
@@ -109,23 +117,22 @@ export class Renderer {
   private labelW = new Map<string, number>();
 
   /** Draw something that must stay upright on screen (text) at a pitch position. */
-  private upright(x: number, y: number, draw: () => void) {
+  private upright(x: number, y: number, draw: () => void, k = 1) {
     const ctx = this.ctx;
     ctx.save();
     ctx.translate(x, y);
     if (this.rotated) ctx.rotate(-Math.PI / 2);
+    if (k !== 1) ctx.scale(k, k);
     draw();
     ctx.restore();
   }
 
-  /** Static layer: table, turf, markings and walls. Drawn once per resize/mode change. */
-  private paintPitch() {
+  /** Table, turf, markings and walls, drawn every frame through the camera (crisp at any zoom). */
+  private drawPitch() {
     const A = this.A;
     const { CX, CY, HX, HY, CUT, GOAL_W, GOAL_DEPTH } = A;
-    const ctx = this.pitch.getContext('2d')!;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, this.pitch.width, this.pitch.height);
-    this.base(ctx);
+    const ctx = this.ctx;
+    const vis = this.vis;
 
     const goalX = A.goals.includes(1) || A.goals.includes(3);
     const goalY = A.goals.includes(0) || A.goals.includes(2);
@@ -144,6 +151,7 @@ export class Renderer {
     ctx.clip();
     const stripe = 34;
     for (let x = CX - HX, i = 0; x < CX + HX; x += stripe, i++) {
+      if (x + stripe < vis[0] || x > vis[2]) continue;
       ctx.fillStyle = i % 2 ? '#1f8f4e' : '#23a058';
       ctx.fillRect(x, CY - HY, stripe, HY * 2);
     }
@@ -254,14 +262,21 @@ export class Renderer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
 
+    const mode0 = this.mode;
+    this.cam.update({ A: this.A, frame, sw: this.canvas.width, sh: this.canvas.height, rotated: this.rotated, follow: this.follow, dynamic: mode0 === 'team', dt });
+    const z = this.cam.zoom;
+    const hx = (this.rotated ? this.canvas.height : this.canvas.width) / (2 * z);
+    const hy = (this.rotated ? this.canvas.width : this.canvas.height) / (2 * z);
+    this.vis = [this.cam.x - hx - 40, this.cam.y - hy - 40, this.cam.x + hx + 40, this.cam.y + hy + 40];
+
     let ox = 0, oy = 0;
     if (this.shake > 0.3) {
-      ox = (Math.random() - 0.5) * this.shake * this.scale;
-      oy = (Math.random() - 0.5) * this.shake * this.scale;
+      ox = (Math.random() - 0.5) * this.shake * z;
+      oy = (Math.random() - 0.5) * this.shake * z;
       this.shake *= Math.pow(0.85, k);
     }
-    ctx.drawImage(this.pitch, ox, oy);
     this.base(ctx, ox, oy);
+    this.drawPitch();
 
     const v = frame?.view;
     const mode = this.mode;
@@ -659,6 +674,6 @@ export class Renderer {
       ctx.fill();
       ctx.fillStyle = p.isMe ? SELF_HIGHLIGHT : away ? '#8b98a9' : '#e8edf3';
       ctx.fillText(label, 0, 0.5);
-    });
+    }, Math.min(2.2, Math.max(1, 1 / this.cssZoom)));
   }
 }
