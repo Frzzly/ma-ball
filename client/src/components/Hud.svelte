@@ -7,12 +7,16 @@
   import Icon from './ui/Icon.svelte';
   import Logo from './Logo.svelte';
 
-  let { session, onexit, onpause, slim = false, phoneView, onphoneview }: {
+  let { session, onexit, onpause, slim = false, overlay = false, faded = false, phoneView, onphoneview }: {
     session: Session;
     onexit: () => void;
     onpause: () => void;
     /** Thinner bar for landscape phones, so the arena gets the height. */
     slim?: boolean;
+    /** Team Up: only the icon buttons, floating over the pitch in the corner. */
+    overlay?: boolean;
+    /** Overlay only: dim it while nobody touches the screen. */
+    faded?: boolean;
     /** Online phone only: what this phone shows, and how to switch it. */
     phoneView?: 'pad' | 'arena';
     onphoneview?: (v: 'pad' | 'arena') => void;
@@ -39,7 +43,10 @@
   }
 </script>
 
-<header class="flex shrink-0 items-center gap-2 border-b border-white/10 bg-white/[0.03] px-3 sm:px-4 {slim ? 'h-10' : 'h-12'}">
+<header class={overlay
+  ? `absolute top-1.5 right-1.5 z-20 flex items-center rounded-xl bg-bg/60 px-1 transition-opacity duration-500 hover:opacity-100 focus-within:opacity-100 ${faded ? 'opacity-0' : 'opacity-100'}`
+  : `flex shrink-0 items-center gap-2 border-b border-white/10 bg-white/[0.03] px-3 sm:px-4 ${slim ? 'h-10' : 'h-12'}`}>
+  {#if !overlay}
   <div class="flex min-w-0 items-center gap-2">
     <Logo size={24} />
     <span class="hidden font-display text-[15px] font-bold tracking-wide sm:inline">MA-BALL</span>
@@ -64,6 +71,7 @@
     <span class="ml-2 text-[12px] text-muted">Lobby</span>
   {:else}
     <span class="ml-2 text-[12px] text-muted">Offline practice</span>
+  {/if}
   {/if}
 
   <div class="ml-auto flex items-center gap-0.5">

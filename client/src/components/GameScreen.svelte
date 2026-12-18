@@ -15,6 +15,7 @@
   import ControllerPad from './ControllerPad.svelte';
   import PowerPanel from './PowerPanel.svelte';
   import PowerNotice from './PowerNotice.svelte';
+  import MiniHud from './MiniHud.svelte';
   import PauseMenu from './PauseMenu.svelte';
   import Icon from './ui/Icon.svelte';
   import Button from './ui/Button.svelte';
@@ -68,6 +69,8 @@
   }
   const phoneOnline = $derived(coarse && session.kind === 'online' && playing);
   const controller = $derived(phoneOnline && phoneView === 'pad' && view?.phase !== 'matchOver');
+  /** Team Up on screen: no panels, just score and icons over a full-size pitch. */
+  const minimal = $derived(view?.mode === 'team' && playing && !controller);
   const portrait = new MediaQuery('(orientation: portrait)');
   const landscapePad = $derived(controller && !!me?.inMatch);
   const sideways = $derived(landscapePad && portrait.current);
@@ -89,6 +92,17 @@
   const landscape = new MediaQuery('(orientation: landscape)');
   /** Landscape phone: joystick column left of the arena, turbo column right of it. */
   const sideControls = $derived(touchUi && landscape.current);
+  /** Landscape phone, classic layout: control columns beside the pitch (minimal: they float over it). */
+  const colControls = $derived(sideControls && !minimal);
+
+  // Icons fade while nobody touches the screen.
+  let awake = $state(true);
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  function wake() {
+    awake = true;
+    clearTimeout(wakeTimer);
+    wakeTimer = setTimeout(() => (awake = false), 3000);
+  }
 
   const mode = $derived((view?.mode ?? 'ffa') as Mode);
   const wide = new MediaQuery('(min-width: 760px) and (min-height: 440px)');
@@ -134,6 +148,7 @@
     mode;
     controller;
     sideControls;
+    minimal;
     refit();
   });
 
@@ -151,12 +166,12 @@
       const m = (session.view?.mode ?? 'ffa') as Mode;
       let avW: number, avH: number, rotated: boolean;
       if (sideControls) {
-        // The arena takes what the two control columns leave over.
+        // The arena takes what the two control columns leave over (none when they float over it).
         const r = arena.getBoundingClientRect();
         const cs = getComputedStyle(arena);
         const px = (v: string) => parseFloat(v) || 0;
         avH = r.height - px(cs.paddingTop) - px(cs.paddingBottom);
-        avW = r.width - px(cs.paddingLeft) - px(cs.paddingRight) - 2 * (SIDE_MIN + px(cs.columnGap));
+        avW = r.width - px(cs.paddingLeft) - px(cs.paddingRight) - (minimal ? 0 : 2 * (SIDE_MIN + px(cs.columnGap)));
         rotated = false;
       } else {
         const r = stage.getBoundingClientRect();
@@ -211,6 +226,8 @@
 
     const unlock = () => sfx.unlock();
     window.addEventListener('pointerdown', unlock);
+    for (const t of ['pointerdown', 'pointermove', 'keydown']) window.addEventListener(t, wake);
+    wake();
 
     return () => {
       cancelAnimationFrame(raf);
@@ -220,22 +237,24 @@
       unbindKeys();
       offFx();
       window.removeEventListener('pointerdown', unlock);
+      for (const t of ['pointerdown', 'pointermove', 'keydown']) window.removeEventListener(t, wake);
+      clearTimeout(wakeTimer);
     };
   });
 </script>
 
 <svelte:window onkeydown={onKey} />
 
-<div class="flex h-dvh flex-col overflow-hidden no-select" class:sideways class:pad={landscapePad}>
-  <Hud {session} {onexit} onpause={togglePause} slim={sideControls}
+<div class="relative flex h-dvh flex-col overflow-hidden no-select" class:sideways class:pad={landscapePad}>
+  <Hud {session} {onexit} onpause={togglePause} slim={sideControls} overlay={minimal} faded={minimal && !awake && !showMenu}
     phoneView={phoneOnline ? phoneView : undefined} onphoneview={setPhoneView} />
-  {#if view && playing && !controller && !sideScores && !sideControls}
+  {#if view && playing && !controller && !sideScores && !sideControls && !minimal}
     <Scoreboard {view} myId={session.myId}>
       {#snippet notice()}<PowerNotice {session} />{/snippet}
     </Scoreboard>
   {/if}
 
-  {#if view && playing && !controller && !sideScores && !sideControls}
+  {#if view && playing && !controller && !sideScores && !sideControls && !minimal}
     <div class="px-2 pt-2 sm:px-4 lg:hidden"><PowerPanel {view} compact /></div>
   {/if}
 
@@ -260,11 +279,11 @@
   {/if}
 
   <!-- The arena stays mounted (hidden in the lobby) so the renderer keeps its canvas. -->
-  <main bind:this={arena} class:balanced={sideScores} class:touchSides={sideControls}
-    class="relative min-h-0 flex-1 gap-3 px-2 pt-2 sm:px-4 {inLobby || controller ? 'hidden' : 'flex'} {touchUi ? 'pb-2' : 'pb-2 sm:pb-4'}">
+  <main bind:this={arena} class:balanced={sideScores} class:touchSides={sideControls} class:floating={minimal && sideControls}
+    class="relative min-h-0 flex-1 {minimal ? '' : 'gap-3 px-2 pt-2 sm:px-4'} {inLobby || controller ? 'hidden' : 'flex'} {minimal ? '' : touchUi ? 'pb-2' : 'pb-2 sm:pb-4'}">
     {#if sideControls && view && me}
       <aside class="flex min-w-0 flex-1 flex-col gap-2" aria-label="Joystick">
-        <Scoreboard {view} myId={session.myId} side="left" />
+        {#if !minimal}<Scoreboard {view} myId={session.myId} side="left" />{/if}
         <TouchControls boost={me.boost} part="stick" />
       </aside>
     {:else if sideScores && view}
@@ -272,11 +291,19 @@
         <Scoreboard {view} myId={session.myId} side="left" />
       </aside>
     {/if}
-    <div bind:this={stage} class="relative grid min-w-0 place-items-center {sideControls ? 'shrink-0' : 'flex-1'}" style:width={sideControls ? `${cw}px` : undefined}>
+    <div bind:this={stage} class="relative grid min-w-0 place-items-center {colControls ? 'shrink-0' : 'flex-1'}" style:width={colControls ? `${cw}px` : undefined}>
       <!-- Team Up: the canvas fills the space (camera). 1 vs All: sized to the pitch. -->
       <div class={mode === 'team' ? 'absolute inset-0' : 'relative'} style:width={mode === 'team' ? undefined : `${cw}px`} style:height={mode === 'team' ? undefined : `${ch}px`} onwheel={onWheel}>
         <canvas bind:this={canvas} class="block" style:width="{cw}px" style:height="{ch}px" aria-label="Match arena"></canvas>
-        <Overlays {session} notice={!(mode === 'team' && !controller && !sideScores && !sideControls)} />
+        <Overlays {session} notice={!minimal && !(mode === 'team' && !controller && !sideScores && !sideControls)} />
+        {#if minimal}<MiniHud {session} />{/if}
+        {#if minimal && !coarse && me?.inMatch && view?.phase !== 'matchOver'}
+          <div class="pointer-events-none absolute bottom-2 left-2 z-10 flex items-center gap-2 rounded-full border border-line bg-bg/70 py-1 pr-3 pl-2 text-[11px] text-faint">
+            <span class="font-display font-bold text-accent uppercase">Turbo</span>
+            <span class="h-1.5 w-24 overflow-hidden rounded-full bg-raised"><span class="block h-full rounded-full bg-accent" style:width="{me.boost}%"></span></span>
+            <span>WASD · Space</span>
+          </div>
+        {/if}
         {#if mode === 'team' && playing}
           <div class="absolute right-2 bottom-2 z-10 flex items-center gap-1 rounded-full border border-line bg-bg/70 px-1 py-0.5 text-[13px] text-muted">
             <button class="h-7 w-7 rounded-full hover:bg-raised" aria-label="Zoom out" onclick={() => zoomBy(-1)}>−</button>
@@ -291,7 +318,7 @@
     </div>
     {#if sideControls && view && me}
       <aside class="flex min-w-0 flex-1 flex-col gap-2" aria-label="Turbo">
-        <PowerPanel {view} corner />
+        {#if !minimal}<PowerPanel {view} corner />{/if}
         {#if mode === 'ffa'}<Scoreboard {view} myId={session.myId} side="right" />{/if}
         <TouchControls boost={me.boost} part="turbo" />
       </aside>
@@ -302,7 +329,7 @@
         </div>
         <Scoreboard {view} myId={session.myId} side="right" />
       </aside>
-    {:else if view && playing && !controller}
+    {:else if view && playing && !controller && !minimal}
       <aside class="hidden w-64 shrink-0 overflow-y-auto lg:block" aria-label="Power-up">
         <PowerPanel {view} />
       </aside>
@@ -337,7 +364,7 @@
       {:else if !sideControls}
         <TouchControls boost={me.boost} />
       {/if}
-    {:else}
+    {:else if !minimal}
       <footer class:balancedFooter={sideScores} class="flex items-center justify-center gap-5 border-t border-line px-4 py-2 text-[12px] text-faint">
         <span><b class="kc">WASD</b> / arrows move</span>
         <span><b class="kc">Space</b> / Shift turbo</span>
@@ -396,5 +423,24 @@
   }
   main.touchSides > aside {
     min-width: 120px;
+  }
+  /* Team Up on a landscape phone: joystick and turbo float over the pitch's lower corners. */
+  main.floating {
+    padding: 0;
+    gap: 0;
+  }
+  main.floating > aside {
+    position: absolute;
+    z-index: 15;
+    bottom: max(10px, env(safe-area-inset-bottom));
+    height: 60%;
+    width: 28%;
+    min-width: 0;
+  }
+  main.floating > aside[aria-label='Joystick'] {
+    left: max(8px, env(safe-area-inset-left));
+  }
+  main.floating > aside[aria-label='Turbo'] {
+    right: max(8px, env(safe-area-inset-right));
   }
 </style>

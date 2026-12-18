@@ -674,6 +674,6 @@ export class Renderer {
       ctx.fill();
       ctx.fillStyle = p.isMe ? SELF_HIGHLIGHT : away ? '#8b98a9' : '#e8edf3';
       ctx.fillText(label, 0, 0.5);
-    }, Math.min(2.2, Math.max(1, 1 / this.cssZoom)));
+    }, Math.min(1.5, Math.max(1, 1 / this.cssZoom)));
   }
 }
