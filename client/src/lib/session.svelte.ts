@@ -98,8 +98,16 @@ interface Snapshot {
   b: BallView[];
 }
 
-/** Never extrapolate further than this (ticks) — enough to hide one late patch on a LAN. */
+/** Never extrapolate further than this (ticks) past the newest snapshot. */
 const MAX_EXTRAP_TICKS = 3;
+/**
+ * Other robots and the ball are drawn a little in the past and interpolated between buffered
+ * snapshots, so Wi-Fi jitter (patches arriving late and then in a bunch) doesn't make them
+ * stall and jump. The delay adapts: one patch interval plus the recent arrival jitter.
+ */
+const INTERP_MIN_MS = 30;
+const INTERP_MAX_MS = 110;
+const SNAPSHOT_KEEP = 40;
 /** Anything moving faster than this between snapshots was teleported (kickoff), not moving. */
 const TELEPORT = 25;
 
@@ -107,8 +115,12 @@ export class OnlineSession extends Session {
   readonly kind = 'online';
   private room?: Room;
   private disposed = false;
-  private prev?: Snapshot;
   private last?: Snapshot;
+  /** Recent snapshots, oldest first, for interpolation. */
+  private snaps: Snapshot[] = [];
+  /** Arrival time minus server time (tick × TICK_MS) of recent snapshots: network delay + clock offset. */
+  private lags: number[] = [];
+  private delayMs = INTERP_MIN_MS + 10;
   private lastNow = 0;
   private acc = 0;
   private lastUi = 0;
@@ -186,9 +198,22 @@ export class OnlineSession extends Session {
     });
     const b: BallView[] = [];
     s.balls.forEach((bl: any) => b.push({ x: bl.x, y: bl.y, r: bl.r }));
-    if (!this.last || s.tick !== this.last.tick) {
-      this.prev = this.last;
-      this.last = { t: performance.now(), tick: s.tick, p, b };
+    if (s.phase === 'lobby' || !Number.isFinite(s.tick)) {
+      // No clock to buffer against (a fresh server has no tick yet): nothing is drawn here anyway.
+      this.resetSnapshots();
+    } else if (!this.last || s.tick !== this.last.tick) {
+      const now = performance.now();
+      const lag = now - s.tick * TICK_MS;
+      // Server restarted, or its tick clock stood still (between matches): start over.
+      if (this.last && (s.tick < this.last.tick || Math.abs(lag - this.lags[this.lags.length - 1]) > 500)) {
+        this.resetSnapshots();
+      }
+      this.last = { t: now, tick: s.tick, p, b };
+      this.snaps.push(this.last);
+      if (this.snaps.length > SNAPSHOT_KEEP) this.snaps.shift();
+      this.lags.push(lag);
+      if (this.lags.length > SNAPSHOT_KEEP) this.lags.shift();
+      this.updateDelay();
     } else {
       this.last.p = p;
       this.last.b = b;
@@ -293,22 +318,59 @@ export class OnlineSession extends Session {
     }
   }
 
-  /** Latest server position moved forward by its last known velocity (dead reckoning). */
-  private extrapolate(cur: { x: number; y: number }, old: { x: number; y: number } | undefined, ticks: number, age: number) {
-    if (!old || ticks <= 0 || ticks > 6) return { x: cur.x, y: cur.y };
-    const vx = (cur.x - old.x) / ticks, vy = (cur.y - old.y) / ticks;
-    if (Math.hypot(vx, vy) > TELEPORT) return { x: cur.x, y: cur.y };
-    return { x: cur.x + vx * age, y: cur.y + vy * age };
+  private resetSnapshots() {
+    this.last = undefined;
+    this.snaps = [];
+    this.lags = [];
+    this.delayMs = INTERP_MIN_MS + 10;
+  }
+
+  /** Render delay: the gap between patches plus how late the slowest recent patches came. */
+  private updateDelay() {
+    const n = this.snaps.length;
+    if (n < 3) return;
+    const base = Math.min(...this.lags);
+    const late = this.lags.map(l => l - base).sort((a, b) => a - b);
+    const jitter = late[Math.floor(late.length * 0.9)];
+    const gap = ((this.snaps[n - 1].tick - this.snaps[0].tick) / (n - 1)) * TICK_MS;
+    const want = Math.max(INTERP_MIN_MS, Math.min(INTERP_MAX_MS, gap + jitter + 4));
+    if (!Number.isFinite(want)) return;
+    // Grow at once (stop stalls), shrink slowly (no visible speed-ups).
+    this.delayMs = want > this.delayMs ? want : this.delayMs + (want - this.delayMs) * 0.05;
+  }
+
+  /** Server tick (fractional) to draw others at right now. */
+  private renderTick(now: number) {
+    const base = this.lags.length ? Math.min(...this.lags) : now;
+    return (now - base - this.delayMs) / TICK_MS;
+  }
+
+  /** Position of one robot/ball at server time `rt` from the snapshot buffer. */
+  private sample(get: (s: Snapshot) => { x: number; y: number } | undefined, rt: number) {
+    const snaps = this.snaps;
+    for (let i = snaps.length - 1; i > 0; i--) {
+      const a = snaps[i - 1], b = snaps[i];
+      if (a.tick > rt) continue;
+      const pa = get(a), pb = get(b);
+      if (!pb) return undefined;
+      if (!pa) return { x: pb.x, y: pb.y };
+      const span = b.tick - a.tick;
+      // A jump between snapshots (kickoff, anti-stall pop) is shown as a jump.
+      if (Math.hypot(pb.x - pa.x, pb.y - pa.y) > TELEPORT * span) return rt >= b.tick ? { x: pb.x, y: pb.y } : { x: pa.x, y: pa.y };
+      // Past the newest snapshot: carry on along the last motion for a few ticks at most.
+      const k = Math.min((rt - a.tick) / span, 1 + MAX_EXTRAP_TICKS / span);
+      return { x: pa.x + (pb.x - pa.x) * k, y: pa.y + (pb.y - pa.y) * k };
+    }
+    const first = snaps[0] && get(snaps[0]);
+    return first ? { x: first.x, y: first.y } : undefined;
   }
 
   frame(now: number): Frame | null {
     const s: any = this.room?.state;
     if (!s?.players) return null;
     const view = scalarView(s);
-    const last = this.last, prev = this.prev;
-    const moving = s.phase === 'playing';
-    const ticks = last && prev ? last.tick - prev.tick : 0;
-    const age = last && moving ? Math.min(MAX_EXTRAP_TICKS, (now - last.t) / TICK_MS) : 0;
+    const last = this.last;
+    const rt = this.renderTick(now);
 
     const players: FramePlayer[] = [];
     let mine: FramePlayer | undefined;
@@ -321,16 +383,15 @@ export class OnlineSession extends Session {
         fp.y = this.pred.y;
         mine = fp;
       } else if (last?.p.has(id)) {
-        const pos = this.extrapolate(last.p.get(id)!, prev?.p.get(id), ticks, age);
-        fp.x = pos.x;
-        fp.y = pos.y;
+        const pos = this.sample(snap => snap.p.get(id), rt);
+        if (pos) { fp.x = pos.x; fp.y = pos.y; }
       }
       players.push(fp);
     });
 
     const balls: BallView[] = (last?.b ?? []).map((b, i) => {
-      const old = prev && prev.b.length === last!.b.length ? prev.b[i] : undefined;
-      const pos = this.extrapolate(b, old, ticks, age);
+      const n = last!.b.length;
+      const pos = this.sample(snap => (snap.b.length === n ? snap.b[i] : undefined), rt) ?? b;
       const out = { x: pos.x, y: pos.y, r: b.r };
       // The server will kick it on contact; never draw the ball inside our own robot meanwhile.
       if (mine) pushOut(out, mine);

@@ -96,6 +96,18 @@ export class Renderer {
     else ctx.setTransform(s, 0, 0, s, ox, oy);
   }
 
+  /**
+   * Canvas shadows (glows) are slow on phones: with lowFx on they're skipped (the robot body
+   * gets a cheap translucent halo instead).
+   */
+  lowFx = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+  private blur(n: number) {
+    return this.lowFx ? 0 : n;
+  }
+
+  /** Name tag widths: measureText for every robot every frame adds up on phones. */
+  private labelW = new Map<string, number>();
+
   /** Draw something that must stay upright on screen (text) at a pitch position. */
   private upright(x: number, y: number, draw: () => void) {
     const ctx = this.ctx;
@@ -281,15 +293,19 @@ export class Renderer {
       }
     }
 
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
+    const drag = Math.pow(0.95, k);
+    const parts = this.particles;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
       p.x += p.vx * k;
       p.y += p.vy * k;
-      p.vx *= Math.pow(0.95, k);
-      p.vy *= Math.pow(0.95, k);
+      p.vx *= drag;
+      p.vy *= drag;
       p.life -= 0.028 * k;
       if (p.life <= 0) {
-        this.particles.splice(i, 1);
+        // Order doesn't matter: swap with the last one instead of shifting the array.
+        parts[i] = parts[parts.length - 1];
+        parts.pop();
         continue;
       }
       ctx.globalAlpha = p.life;
@@ -325,7 +341,7 @@ export class Renderer {
       ctx.save();
       ctx.strokeStyle = flash ? '#ffffff' : '#f87171';
       ctx.shadowColor = ctx.strokeStyle;
-      ctx.shadowBlur = flash ? 22 : 10;
+      ctx.shadowBlur = this.blur(flash ? 22 : 10);
       ctx.lineWidth = flash ? 11 : 8;
       ctx.lineCap = 'round';
       ctx.beginPath();
@@ -373,7 +389,7 @@ export class Renderer {
       ctx.save();
       ctx.strokeStyle = flash ? '#ffffff' : '#f87171';
       ctx.shadowColor = ctx.strokeStyle;
-      ctx.shadowBlur = flash ? 22 : 10;
+      ctx.shadowBlur = this.blur(flash ? 22 : 10);
       ctx.lineWidth = flash ? 11 : 8;
       ctx.lineCap = 'round';
       ctx.beginPath();
@@ -477,7 +493,7 @@ export class Renderer {
       ctx.lineWidth = 3;
       ctx.strokeStyle = POWERUPS.ICE.color;
       ctx.shadowColor = POWERUPS.ICE.color;
-      ctx.shadowBlur = 12;
+      ctx.shadowBlur = this.blur(12);
       ctx.globalAlpha = 0.75 + 0.25 * Math.sin(now / 180);
       ctx.stroke();
     }
@@ -488,7 +504,7 @@ export class Renderer {
       ctx.lineWidth = 3;
       ctx.strokeStyle = POWERUPS.STICKY.color;
       ctx.shadowColor = POWERUPS.STICKY.color;
-      ctx.shadowBlur = 16;
+      ctx.shadowBlur = this.blur(16);
       ctx.stroke();
     }
     ctx.restore();
@@ -548,11 +564,19 @@ export class Renderer {
     ctx.fillStyle = 'rgba(0,0,0,0.42)';
     ctx.fill();
 
+    if (this.lowFx) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r + 4, 0, Math.PI * 2);
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = body;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
     ctx.save();
     ctx.shadowColor = body;
-    ctx.shadowBlur = 14;
+    ctx.shadowBlur = this.blur(14);
     ctx.fillStyle = body;
     ctx.fill();
     ctx.restore();
@@ -602,14 +626,14 @@ export class Renderer {
         ctx.textBaseline = 'middle';
         ctx.fillStyle = '#fff';
         ctx.shadowColor = body;
-        ctx.shadowBlur = 8;
+        ctx.shadowBlur = this.blur(8);
         ctx.fillText(String(p.num), 0, 1);
       });
     } else {
       ctx.save();
       ctx.fillStyle = '#fff';
       ctx.shadowColor = body;
-      ctx.shadowBlur = 12;
+      ctx.shadowBlur = this.blur(12);
       ctx.fillRect(p.x - 8, p.y - 3, 16, 6);
       ctx.restore();
     }
@@ -623,7 +647,12 @@ export class Renderer {
       ctx.font = '600 10.5px ui-sans-serif, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const tw = ctx.measureText(label).width + 10;
+      let tw = this.labelW.get(label);
+      if (tw === undefined) {
+        if (this.labelW.size > 200) this.labelW.clear();
+        tw = ctx.measureText(label).width + 10;
+        this.labelW.set(label, tw);
+      }
       ctx.fillStyle = 'rgba(10,13,18,0.72)';
       ctx.beginPath();
       ctx.roundRect(-tw / 2, -7.5, tw, 15, 4);

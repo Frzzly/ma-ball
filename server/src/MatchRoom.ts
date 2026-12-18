@@ -1,11 +1,20 @@
 import { Room, ServerError, type Client } from '@colyseus/core';
 import {
   DEFAULT_BOTS, DEFAULT_RULES, Game, MAX_TEAM_SIZE, MODES, TARGET_MAX, TARGET_MIN, TICK_MS, buildRoster, chargeLevel, sanitizeInput,
-  type GameEvent, type InputMsg, type Mode,
+  type GameEvent, type Input, type InputMsg, type Mode,
 } from '@maball/shared';
 import { BallS, MatchS, PlayerS } from './schema.ts';
 
 const RECONNECT_SECONDS = 30;
+/** Send a state patch every this many simulation ticks (60 Hz / 2 = 30 Hz). */
+const PATCH_EVERY = 2;
+/**
+ * Inputs left waiting after a tick before the server skips ahead. Wi-Fi delivers inputs in
+ * bursts; a small queue absorbs that without letting input lag build up.
+ */
+const INPUT_BACKLOG = 3;
+/** Most inputs kept per player (about half a second); older ones are dropped. */
+const INPUT_QUEUE_MAX = 30;
 /** Close code sent to a tab that was replaced by a newer tab from the same device. */
 const CLOSE_REPLACED = 4101;
 /** Random per-browser id the client keeps in localStorage (see client/src/lib/device.ts). */
@@ -49,6 +58,15 @@ export class MatchRoom extends Room<{ state: MatchS }> {
   private game = new Game();
   private orderSeq = 0;
   private tickCount = 0;
+  private patchCount = 0;
+  private simLast = 0;
+  private simAcc = 0;
+  /**
+   * Inputs per human, applied one per simulation tick in the order they were sent, so every
+   * input the client predicted with is simulated once (no rubber-banding) and quick turbo taps
+   * are never overwritten by the next input before a tick sees them.
+   */
+  private pending = new Map<string, { q: { input: Input; seq: number }[]; boost: boolean }>();
   /** Humans who left for good during a match; their bot is removed at match end. */
   private departed = new Set<string>();
   /** sessionId → device id. One player per device (browser profile), so a second tab takes over. */
@@ -59,19 +77,25 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     this.state.mode = 'ffa';
     this.state.matchWinner = -1;
     this.state.round = 1;
+    // Unset numbers reach clients as undefined; the snapshot clock needs a real tick.
+    this.state.tick = 0;
     this.state.bots.push(...DEFAULT_BOTS.ffa);
     this.state.winBy = DEFAULT_RULES.winBy;
     this.state.target = DEFAULT_RULES.target;
     this.state.sticky = !!DEFAULT_RULES.sticky;
-    // Patches are sent manually right after each tick, so every patch is exactly one sim step.
+    // Patches are sent manually from tick(), every PATCH_EVERY simulation steps.
     this.setPatchRate(null);
-    this.setSimulationInterval(() => this.tick(), TICK_MS);
+    // Steps are counted against real time: a plain interval rounds 16.67 ms down to 16 ms and
+    // simulated ~62 steps a second, faster than the clients predicting at 60.
+    this.setSimulationInterval(() => this.advance(), TICK_MS);
 
     this.onMessage('input', (client, msg: InputMsg) => {
       const p = this.state.players.get(client.sessionId);
       if (!p || !p.inMatch || p.isBot) return;
-      this.game.setInput(client.sessionId, sanitizeInput({ x: msg?.x, y: msg?.y, boost: msg?.b }));
-      p.ack = (Number(msg?.s) >>> 0) || 0;
+      let slot = this.pending.get(client.sessionId);
+      if (!slot) this.pending.set(client.sessionId, (slot = { q: [], boost: false }));
+      slot.q.push({ input: sanitizeInput({ x: msg?.x, y: msg?.y, boost: msg?.b }), seq: (Number(msg?.s) >>> 0) || 0 });
+      if (slot.q.length > INPUT_QUEUE_MAX) slot.q.splice(0, slot.q.length - INPUT_QUEUE_MAX);
     });
 
     this.onMessage('setName', (client, name: unknown) => {
@@ -195,6 +219,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     this.state.players.set(newId, p);
     this.deviceOf.delete(oldId);
     this.departed.delete(oldId);
+    this.pending.delete(oldId);
     this.game.renameId(oldId, newId);
     if (p.inMatch) this.game.setBot(newId, false);
     if (this.state.hostId === oldId || !this.state.players.get(this.state.hostId)?.connected) this.state.hostId = newId;
@@ -205,6 +230,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     const p = this.state.players.get(client.sessionId);
     if (!p) return; // replaced by another tab
     p.connected = false;
+    this.pending.delete(p.id);
     if (p.inMatch) this.game.setBot(p.id, true);
     this.afterDeparture();
     this.allowReconnection(client, RECONNECT_SECONDS);
@@ -223,6 +249,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
   }
 
   onLeave(client: Client) {
+    this.pending.delete(client.sessionId);
     const p = this.state.players.get(client.sessionId);
     if (!p) {
       this.deviceOf.delete(client.sessionId);
@@ -281,6 +308,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     const seated = this.humans().filter(p => !p.spectator && p.connected);
     if (!seated.length) return;
     const roster = buildRoster(mode, seated.map(p => ({ id: p.id, name: p.name, team: p.team })), [...this.state.bots]);
+    this.pending.clear();
     this.game.start(mode, roster, { winBy: this.state.winBy === 'time' ? 'time' : 'goals', target: this.state.target, sticky: this.state.sticky });
 
     const inRoster = new Set(roster.map(r => r.id));
@@ -305,6 +333,7 @@ export class MatchRoom extends Room<{ state: MatchS }> {
 
   private endMatch() {
     this.game.stop();
+    this.pending.clear();
     this.state.phase = 'lobby';
     this.state.pausedBy = '';
     this.state.power = '';
@@ -337,16 +366,52 @@ export class MatchRoom extends Room<{ state: MatchS }> {
     this.reassignHost();
   }
 
+  /** Run as many fixed TICK_MS steps as real time calls for (a few at most after a hiccup). */
+  private advance() {
+    const now = performance.now();
+    this.simAcc += this.simLast ? now - this.simLast : TICK_MS;
+    this.simLast = now;
+    let steps = 0;
+    while (this.simAcc >= TICK_MS && steps < 4) {
+      this.simAcc -= TICK_MS;
+      this.tick();
+      steps++;
+    }
+    if (this.simAcc >= TICK_MS) this.simAcc = 0; // long stall: drop it rather than fast-forward
+  }
+
   private tick() {
     if (this.state.phase !== 'lobby') {
       this.tickCount++;
+      this.applyInputs();
       this.game.step();
       const events: GameEvent[] = this.game.drain();
       if (events.length) this.broadcast('fx', events);
       if (this.game.phase === 'idle') this.endMatch();
       else this.sync();
     }
-    this.broadcastPatch();
+    // Simulate at 60 Hz but send state at 30 Hz: half the Wi-Fi packets; clients interpolate.
+    if (++this.patchCount % PATCH_EVERY === 0) this.broadcastPatch();
+  }
+
+  /** Feed each human's next queued input to the simulation and acknowledge it. */
+  private applyInputs() {
+    for (const [id, slot] of this.pending) {
+      const p = this.state.players.get(id);
+      if (!p?.inMatch || !p.connected || p.isBot) {
+        slot.q.length = 0;
+        continue;
+      }
+      let next = slot.q.shift();
+      if (!next) continue; // nothing new: the robot keeps its last input
+      // Behind after a burst: skip ahead, but never past a turbo press or release.
+      while (slot.q.length > INPUT_BACKLOG && next.input.boost === slot.boost) {
+        next = slot.q.shift()!;
+      }
+      slot.boost = next.input.boost;
+      this.game.setInput(id, next.input);
+      p.ack = next.seq;
+    }
   }
 
   private sync() {
@@ -373,8 +438,9 @@ export class MatchRoom extends Room<{ state: MatchS }> {
       if (!p) continue;
       p.x = Math.round(gp.x * 10) / 10;
       p.y = Math.round(gp.y * 10) / 10;
-      p.vx = gp.vx;
-      p.vy = gp.vy;
+      // Rounded so a robot cruising at a steady pace sends no velocity changes.
+      p.vx = Math.round(gp.vx * 100) / 100;
+      p.vy = Math.round(gp.vy * 100) / 100;
       p.r = gp.r;
       p.team = gp.team;
       p.side = gp.side;

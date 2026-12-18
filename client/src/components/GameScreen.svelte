@@ -146,7 +146,8 @@
       cw = w;
       ch = Math.round(w / aspect);
       inputView.rotated = rotated;
-      renderer.configure(w, Math.min(2, window.devicePixelRatio || 1), m, rotated);
+      // Phones: at most 1.5x pixels; full 2x retina costs a lot of fill rate for little gain.
+      renderer.configure(w, Math.min(coarse ? 1.5 : 2, window.devicePixelRatio || 1), m, rotated);
     };
     refit = fit;
     const ro = new ResizeObserver(fit);
@@ -173,7 +174,8 @@
       const dt = Math.min(50, now - last);
       last = now;
       session.update(now);
-      if (!controller) renderer.draw(session.frame(now), now, dt);
+      // The canvas is hidden in the lobby and on phone controllers: don't paint it there.
+      if (!controller && !inLobby) renderer.draw(session.frame(now), now, dt);
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
