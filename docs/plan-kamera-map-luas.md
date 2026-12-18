@@ -1,6 +1,6 @@
 # Rencana: kamera dinamis, map Team Up 2×, UI minim
 
-Status: **rencana, belum dikerjakan** (dibuat 2026-12-18).
+Status: **Fase 1–3 selesai** (2026-12-18), Fase 4 belum. Angka akhir hasil simulasi: lapangan 2×, gawang ×1,75, kecepatan ×1,6 (bukan ×1,5 / ×1,4 usulan awal); lihat `npm run sim`.
 Referensi rasa kamera & UI: video ClusterPuck 99 (YouTube `YCnYmeodGQU`, menit ~40). Yang diambil hanya idenya
 (kamera grup yang zoom sendiri, arena luas, UI hampir kosong); tampilan tetap gaya MA-BALL.
 

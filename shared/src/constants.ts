@@ -25,10 +25,25 @@ function arena(a: Omit<ArenaDef, 'DIAG'>): ArenaDef {
   return { ...a, DIAG: a.HX + a.HY - a.CUT };
 }
 
+/**
+ * 2026-12-18: the Team Up pitch is TEAM_FIELD times the old one (1224×690) in each direction and
+ * its goals TEAM_GOAL× wider; robots and ball keep their size, and everything moves TEAM_SPEED faster
+ * so crossing the pitch doesn't take ages. Bot distances scale with TEAM_LEN.
+ */
+export const TEAM_FIELD = 2;
+export const TEAM_SPEED = 1.6;
+export const TEAM_LEN = 1.5;
+/** Team Up goal width vs the old pitch. */
+export const TEAM_GOAL = 1.75;
+
 export const ARENAS: Record<Mode, ArenaDef> = {
-  // 2026-12-15: both pitches ~15% bigger (robots and ball keep their size).
+  // 2026-12-15: 1 vs All ~15% bigger (robots and ball keep their size).
   ffa: arena({ W: 806, H: 806, CX: 403, CY: 403, HX: 336, HY: 336, CUT: 155, GOAL_W: 160, GOAL_DEPTH: 50, goals: [0, 1, 2, 3] }),
-  team: arena({ W: 1224, H: 690, CX: 612, CY: 345, HX: 540, HY: 326, CUT: 126, GOAL_W: 218, GOAL_DEPTH: 52, goals: [1, 3] }),
+  team: arena({
+    W: 1224 * TEAM_FIELD, H: 690 * TEAM_FIELD, CX: 612 * TEAM_FIELD, CY: 345 * TEAM_FIELD,
+    HX: 540 * TEAM_FIELD, HY: 326 * TEAM_FIELD, CUT: 126 * TEAM_FIELD,
+    GOAL_W: Math.round(218 * TEAM_GOAL), GOAL_DEPTH: 52, goals: [1, 3],
+  }),
 };
 
 /** Distance from centre to the straight wall on a side. */
@@ -102,14 +117,16 @@ export const PHYS = {
   ROBOT_R: 17,
   ROBOT_R_CROWD: 15.5,
   BOOST_MULT: 1.55,
-  /** Team Up robots: 150 px/s, and boost multiplies it by 2.5. Bots scale from this base too. */
-  TEAM_PLAYER_SPEED: 150 / TICK_HZ,
+  /** Team Up robots: 150 px/s (×TEAM_SPEED on the big pitch), and boost multiplies it by 2.5. */
+  TEAM_PLAYER_SPEED: (150 * TEAM_SPEED) / TICK_HZ,
   TEAM_BOOST_MULT: 2.5,
   /**
    * Robot momentum (humans). Robots reach their pace in ACCEL_TICKS and, held in one
    * direction at full pace, creep up to MOMENTUM_BONUS above it over MOMENTUM_TICKS.
    */
-  ACCEL_TICKS: 15,
+  ACCEL_TICKS: 6,
+  /** Turning or reversing (moving against the current velocity) accelerates this much harder. */
+  TURN_ACCEL_MULT: 3,
   MOMENTUM_BONUS: 50 / TICK_HZ,
   MOMENTUM_TICKS: 90,
   /**

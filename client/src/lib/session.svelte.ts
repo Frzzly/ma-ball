@@ -109,7 +109,7 @@ const INTERP_MIN_MS = 30;
 const INTERP_MAX_MS = 110;
 const SNAPSHOT_KEEP = 40;
 /** Anything moving faster than this between snapshots was teleported (kickoff), not moving. */
-const TELEPORT = 25;
+const TELEPORT = 40;
 
 export class OnlineSession extends Session {
   readonly kind = 'online';
@@ -388,6 +388,12 @@ export class OnlineSession extends Session {
       }
       players.push(fp);
     });
+
+    // Others are drawn slightly in the past, my robot is predicted up to date: at full boost
+    // they would look stacked. Draw mine pushed out of them (the server never lets robots overlap).
+    if (mine && (s.power as string) !== 'PHASE') {
+      for (const o of players) if (!o.isMe) pushOut(mine, o);
+    }
 
     const balls: BallView[] = (last?.b ?? []).map((b, i) => {
       const n = last!.b.length;

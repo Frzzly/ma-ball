@@ -1,5 +1,5 @@
 import {
-  ARENAS, FX_CHARGE, FX_ICE, FX_MIRROR, POWERUPS, quadrantSides, sideLimits, sideOwner, teamColor,
+  ARENAS, TEAM_FIELD, FX_CHARGE, FX_ICE, FX_MIRROR, POWERUPS, quadrantSides, sideLimits, sideOwner, teamColor,
   type Limits,
   type ArenaDef, type GameEvent, type Mode, type PowerType, type Side,
 } from '@maball/shared';
@@ -149,7 +149,9 @@ export class Renderer {
     ctx.beginPath();
     tracePoly(ctx, pts);
     ctx.clip();
-    const stripe = 34;
+    // Markings were drawn for the old 1224-wide pitch; Team Up's is TEAM_FIELD times bigger.
+    const m = this.mode === 'team' ? TEAM_FIELD : 1;
+    const stripe = 34 * m;
     for (let x = CX - HX, i = 0; x < CX + HX; x += stripe, i++) {
       if (x + stripe < vis[0] || x > vis[2]) continue;
       ctx.fillStyle = i % 2 ? '#1f8f4e' : '#23a058';
@@ -163,7 +165,7 @@ export class Renderer {
 
     ctx.strokeStyle = 'rgba(255,255,255,0.7)';
     ctx.fillStyle = 'rgba(255,255,255,0.8)';
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.5 * Math.sqrt(m);
     if (this.mode === 'ffa') {
       ctx.beginPath();
       ctx.moveTo(CX - HX, CY); ctx.lineTo(CX + HX, CY);
@@ -183,19 +185,19 @@ export class Renderer {
       ctx.moveTo(CX, CY - HY); ctx.lineTo(CX, CY + HY);
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(CX, CY, 62, 0, Math.PI * 2);
+      ctx.arc(CX, CY, 62 * m, 0, Math.PI * 2);
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(CX, CY, 4, 0, Math.PI * 2);
+      ctx.arc(CX, CY, 4 * m, 0, Math.PI * 2);
       ctx.fill();
-      const pen = { d: 96, w: GOAL_W + 130 };
-      const six = { d: 36, w: GOAL_W + 36 };
+      const pen = { d: 96 * m, w: GOAL_W + 130 * m };
+      const six = { d: 36 * m, w: GOAL_W + 36 * m };
       for (const dir of [-1, 1]) {
         const edge = CX + dir * HX;
         ctx.strokeRect(Math.min(edge, edge - dir * pen.d), CY - pen.w / 2, pen.d, pen.w);
         ctx.strokeRect(Math.min(edge, edge - dir * six.d), CY - six.w / 2, six.d, six.w);
         ctx.beginPath();
-        ctx.arc(edge - dir * 70, CY, 3.5, 0, Math.PI * 2);
+        ctx.arc(edge - dir * 70 * m, CY, 3.5 * m, 0, Math.PI * 2);
         ctx.fill();
         // Penalty arc: only the part outside the box (the "D").
         ctx.save();
@@ -203,7 +205,7 @@ export class Renderer {
         ctx.rect(dir < 0 ? edge + pen.d : CX, CY - HY, dir < 0 ? CX - edge - pen.d : edge - pen.d - CX, HY * 2);
         ctx.clip();
         ctx.beginPath();
-        ctx.arc(edge - dir * 70, CY, 50, 0, Math.PI * 2);
+        ctx.arc(edge - dir * 70 * m, CY, 50 * m, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
       }

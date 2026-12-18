@@ -1,6 +1,6 @@
 import {
   ARENAS, MAX_TEAM_SIZE, PHYS, POWER_TYPES, RULES, SIDE_NORMAL, TEAM_SIDES, TICK_MS,
-  DEFAULT_RULES, TARGET_MAX, TARGET_MIN, quadrant, quadrantSides, sideOwner, sideLimits, wallDist,
+  DEFAULT_RULES, TEAM_FIELD, TEAM_LEN, TEAM_SPEED, TARGET_MAX, TARGET_MIN, quadrant, quadrantSides, sideOwner, sideLimits, wallDist,
   type ArenaDef, type Limits, type MatchRules, type Mode, type PowerType, type Side,
 } from './constants.ts';
 
@@ -238,6 +238,8 @@ export function applyHumanInput(p: { vx: number; vy: number; boost: number; inpu
     tx = dx * target;
     ty = dy * target;
     acc = pace / PHYS.ACCEL_TICKS;
+    // Turning or reversing: brake and pick up in the new direction almost at once.
+    if (along < pace * throttle * 0.6) acc *= PHYS.TURN_ACCEL_MULT;
   } else {
     acc = playerSpeed(mode) / PHYS.ACCEL_TICKS;
   }
@@ -327,6 +329,10 @@ export class Game {
   private powerBag: PowerType[] = [];
   private lastPower: PowerType | null = null;
   private events: GameEvent[] = [];
+  /** Team Up scales: ball/bot speed, bot distances, pitch positions (1 in 1 vs All). */
+  private vs = 1;
+  private ls = 1;
+  private fs = 1;
 
   /** Match length in ms for time matches, 0 for goal matches. */
   get timeLimitMs() {
@@ -413,6 +419,9 @@ export class Game {
     };
     this.powerBag = [];
     this.A = ARENAS[mode];
+    this.vs = mode === 'team' ? TEAM_SPEED : 1;
+    this.ls = mode === 'team' ? TEAM_LEN : 1;
+    this.fs = mode === 'team' ? TEAM_FIELD : 1;
     // Team Up: a bot keeps goal when the team has one, so humans get to play out.
     const keeper = new Map<number, string>();
     if (mode === 'team') {
@@ -491,7 +500,7 @@ export class Game {
     const ang = this.mode === 'team'
       ? (Math.random() < 0.5 ? 0 : Math.PI) + (Math.random() - 0.5) * 0.9
       : Math.random() * Math.PI * 2;
-    this.balls = [this.newBall(A.CX, A.CY, ang, PHYS.BALL_START_SPEED)];
+    this.balls = [this.newBall(A.CX, A.CY, ang, PHYS.BALL_START_SPEED * this.vs)];
 
     const bySide = new Map<Side, SimPlayer[]>();
     for (const p of this.players) {
@@ -515,7 +524,7 @@ export class Game {
           lat = 0;
         } else {
           const spot = FORMATION[attackers.length]?.[attackers.indexOf(p)] ?? [120, 0];
-          [along, lat] = spot;
+          [along, lat] = [spot[0] * this.fs, spot[1] * this.fs];
         }
         p.x = A.CX + n.x * along + perp.x * lat;
         p.y = A.CY + n.y * along + perp.y * lat;
@@ -576,7 +585,7 @@ export class Game {
       const want = Math.min(RULES.SUDDEN_DEATH_MAX_BALLS, 1 + Math.floor(this.suddenDeathMs / RULES.SUDDEN_DEATH_BALL_MS));
       if (this.balls.length < want) {
         const A = this.A;
-        this.balls.push(this.newBall(A.CX, A.CY, Math.random() * Math.PI * 2, PHYS.BALL_START_SPEED + 1));
+        this.balls.push(this.newBall(A.CX, A.CY, Math.random() * Math.PI * 2, (PHYS.BALL_START_SPEED + 1) * this.vs));
         this.events.push({ k: 'extraBall' });
       }
     } else if (this.power) {
@@ -629,9 +638,10 @@ export class Game {
 
     if (this.stickyOn) this.stickyRelease(alive, dt);
 
-    // Robot–robot separation. Two passes so a robot squeezed between others can't slip through.
+    // Robot–robot separation. Several passes so a robot pinned against a wall or squeezed between
+    // others still stops the one pushing it (a boosting robot pushes, it never plows through).
     // Phase Shift: robots pass through each other.
-    for (let pass = 0; pass < (this.power === 'PHASE' ? 0 : 2); pass++) {
+    for (let pass = 0; pass < (this.power === 'PHASE' ? 0 : 6); pass++) {
       for (let i = 0; i < alive.length; i++) {
         for (let j = i + 1; j < alive.length; j++) {
           const a = alive[i], b = alive[j];
@@ -642,6 +652,16 @@ export class Game {
             const nx = d > 0.001 ? dx / d : 1, ny = d > 0.001 ? dy / d : 0;
             // A frozen robot is an immovable block.
             const wa = a.frozenMs > 0 ? 0 : b.frozenMs > 0 ? 1 : 0.5;
+            if (pass === 0) {
+              // Inelastic hit: along the line between them both take the shared speed, so the
+              // pusher is slowed by what it pushes instead of keeping its full speed.
+              const va = a.vx * nx + a.vy * ny, vb = b.vx * nx + b.vy * ny;
+              if (va > vb) {
+                const m = wa * vb + (1 - wa) * va;
+                a.vx += nx * (m - va); a.vy += ny * (m - va);
+                b.vx += nx * (m - vb); b.vy += ny * (m - vb);
+              }
+            }
             const push = min - d;
             a.x -= nx * push * wa; a.y -= ny * push * wa;
             b.x += nx * push * (1 - wa); b.y += ny * push * (1 - wa);
@@ -678,7 +698,7 @@ export class Game {
           }
           // Only a boosted robot hits hard (momentum alone stays below this).
           const powerHit = Math.hypot(p.vx, p.vy) > cruiseSpeed(this.mode) * 1.05;
-          const force = hyper ? PHYS.KICK_HYPER : powerHit ? PHYS.KICK_POWER : PHYS.KICK;
+          const force = (hyper ? PHYS.KICK_HYPER : powerHit ? PHYS.KICK_POWER : PHYS.KICK) * this.vs;
           // Ice Rink: the ball glances off robots unpredictably.
           const kick = ice ? ang + (Math.random() - 0.5) * 2 * PHYS.ICE_DEFLECT : ang;
           b.vx = Math.cos(kick) * force + p.vx * 0.4;
@@ -699,7 +719,7 @@ export class Game {
     }
 
     // Ice Rink: the ball doesn't slow down. Big Ball: heavy, so it rolls on and can come to rest.
-    const minSpeed = hyper ? 9.5 : giant ? PHYS.GIANT_MIN_SPEED : PHYS.BALL_MIN_SPEED;
+    const minSpeed = (hyper ? 9.5 : giant ? PHYS.GIANT_MIN_SPEED : PHYS.BALL_MIN_SPEED) * this.vs;
     const friction = hyper ? 0.998 : ice ? 1 : giant ? PHYS.GIANT_FRICTION : PHYS.BALL_FRICTION;
     for (const b of this.balls) {
       if (b.holder) {
@@ -765,8 +785,8 @@ export class Game {
     st.x = b.x;
     st.y = b.y;
     const ang = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.9;
-    b.vx = Math.cos(ang) * 11;
-    b.vy = Math.sin(ang) * 11;
+    b.vx = Math.cos(ang) * 11 * this.vs;
+    b.vy = Math.sin(ang) * 11 * this.vs;
     b.lastTouch = b.prevTouch = null;
     b.ghost = 18;
     this.events.push({ k: 'bumper', x: b.x, y: b.y, side: 0 });
@@ -858,7 +878,7 @@ export class Game {
     let bd = Infinity;
     for (const m of this.players) {
       if (m.team !== p.team || m.role !== 'attacker' || m.frozenMs > 0) continue;
-      const d = Math.hypot(m.x - ball.x, m.y - ball.y) - (m === current ? 24 : 0);
+      const d = Math.hypot(m.x - ball.x, m.y - ball.y) - (m === current ? 24 * this.ls : 0);
       if (d < bd) { bd = d; best = m; }
     }
     if (best) teamPicks.set(p.team, best);
@@ -918,7 +938,7 @@ export class Game {
     if (plan === 'defend') {
       // Keepers only rush out when the ball is close, and track it a little loosely.
       const guard = ffa ? lim - 80 : lim - 40;
-      const rush = ffa ? 95 : lim - 100;
+      const rush = ffa ? 95 : lim - 100 * this.ls;
       const weight = clamp((bAlong - rush + 24) / 48, 0, 1);
       const along = guard + (bAlong + 10 - guard) * weight;
       const span = ffa ? A.GOAL_W / 2 + 15 : A.GOAL_W / 2 - 22;
@@ -940,7 +960,7 @@ export class Game {
       } else {
         // Hold a lane: a bit behind the ball (towards own goal), spread across the pitch.
         const lanes = [-1, 1, -0.4, 0.4];
-        const along = clamp(bAlong + (idx < 2 ? 70 : 150), -lim + 120, lim - 110);
+        const along = clamp(bAlong + (idx < 2 ? 70 : 150) * this.ls, -lim + 120 * this.ls, lim - 110 * this.ls);
         const lat = lanes[idx % 4] * (A.HY - 60);
         tx = A.CX + n.x * along + perp.x * lat;
         ty = A.CY + n.y * along + perp.y * lat;
@@ -990,9 +1010,9 @@ export class Game {
       const mates = this.players.filter(m => m.team === p.team && m.role === 'attacker' && m !== holder);
       const idx = mates.filter(m => m.num < p.num).length;
       const lane = [1, -1, 0.5, -0.5][idx % 4];
-      const ahead = Math.min(PHYS.STICKY_SUPPORT_AHEAD, gd - 60);
-      tx = holder.x + fx * ahead - fy * lane * PHYS.STICKY_SUPPORT_WIDE;
-      ty = holder.y + fy * ahead + fx * lane * PHYS.STICKY_SUPPORT_WIDE;
+      const ahead = Math.min(PHYS.STICKY_SUPPORT_AHEAD * this.ls, gd - 60);
+      tx = holder.x + fx * ahead - fy * lane * PHYS.STICKY_SUPPORT_WIDE * this.ls;
+      ty = holder.y + fy * ahead + fx * lane * PHYS.STICKY_SUPPORT_WIDE * this.ls;
       for (const o of this.players) {
         if (o.team === p.team) continue;
         const ox = tx - o.x, oy = ty - o.y, od = Math.hypot(ox, oy);
@@ -1032,7 +1052,7 @@ export class Game {
     const dx = tx - p.x, dy = ty - p.y;
     const d = Math.hypot(dx, dy);
     // Every bot travels at the same constant pace, keepers and chasers alike.
-    const speed = PHYS.BOT_SPEED;
+    const speed = PHYS.BOT_SPEED * this.vs;
     // Ease into position and limit acceleration, including sudden reversals.
     const scale = d < 1 ? 0 : speed / Math.max(18, d);
     const ax = dx * scale - p.vx, ay = dy * scale - p.vy;
@@ -1072,7 +1092,7 @@ export class Game {
       const lim = wallDist(A, s);
       const along = (b.x - A.CX) * n.x + (b.y - A.CY) * n.y;
       const vAlong = b.vx * n.x + b.vy * n.y;
-      if (vAlong < 1.5 || along < lim - 230) continue;
+      if (vAlong < 1.5 || along < lim - 230 * this.ls) continue;
       const t = (lim - along) / vAlong;
       const lat = (b.x - A.CX) * perp.x + (b.y - A.CY) * perp.y + (b.vx * perp.x + b.vy * perp.y) * t;
       if (Math.abs(lat) < A.GOAL_W / 2 + b.r) return true;
@@ -1222,7 +1242,7 @@ export class Game {
 
     if (type === 'TRIPLE') {
       const ang = Math.atan2(main.vy, main.vx);
-      const sp = Math.max(5.5, Math.hypot(main.vx, main.vy));
+      const sp = Math.max(5.5 * this.vs, Math.hypot(main.vx, main.vy));
       main.vx = Math.cos(ang) * sp;
       main.vy = Math.sin(ang) * sp;
       for (const off of [-0.65, 0.65]) {
@@ -1234,8 +1254,8 @@ export class Game {
     } else if (type === 'HYPER') {
       for (const b of this.balls) {
         const ang = Math.atan2(b.vy, b.vx);
-        b.vx = Math.cos(ang) * PHYS.HYPER_SPEED;
-        b.vy = Math.sin(ang) * PHYS.HYPER_SPEED;
+        b.vx = Math.cos(ang) * PHYS.HYPER_SPEED * this.vs;
+        b.vy = Math.sin(ang) * PHYS.HYPER_SPEED * this.vs;
       }
     } else if (type === 'GIANT') {
       this.balls.forEach(b => (b.r = PHYS.BALL_R_GIANT));
@@ -1290,7 +1310,7 @@ export class Game {
         const g = this.enemyGoal(h, b);
         const gd = Math.hypot(g.x - h.x, g.y - h.y) || 1;
         const facing = (h.hx * (g.x - h.x) + h.hy * (g.y - h.y)) / gd;
-        if (gd < PHYS.STICKY_BOT_RANGE && facing > 0.6 && b.holdMs >= PHYS.STICKY_BOT_MIN_HOLD_MS) {
+        if (gd < PHYS.STICKY_BOT_RANGE * this.ls && facing > 0.6 && b.holdMs >= PHYS.STICKY_BOT_MIN_HOLD_MS) {
           this.aimShot(b, h, g.x, g.y, PHYS.STICKY_BOT_SHOT);
           continue;
         }
@@ -1298,7 +1318,7 @@ export class Game {
         // Pressed within shooting range, shoot instead (turning to the goal).
         if (b.holdMs >= PHYS.STICKY_PASS_MIN_MS) {
           const pressed = alive.some(o => o.team !== h.team && Math.hypot(o.x - h.x, o.y - h.y) < PHYS.STICKY_PRESSURE);
-          if (pressed && gd < PHYS.STICKY_BOT_RANGE) {
+          if (pressed && gd < PHYS.STICKY_BOT_RANGE * this.ls) {
             this.aimShot(b, h, g.x, g.y, PHYS.STICKY_BOT_SHOT);
             continue;
           }
@@ -1308,7 +1328,7 @@ export class Game {
               // Lead the receiver a little so the ball meets it on the run.
               const lx = mate.x + mate.vx * 8, ly = mate.y + mate.vy * 8;
               const d = Math.hypot(lx - h.x, ly - h.y) || 1;
-              if (this.aimShot(b, h, lx, ly, d > 300 ? PHYS.STICKY_BOT_LONG_PASS : 0)) {
+              if (this.aimShot(b, h, lx, ly, d > 300 * this.ls ? PHYS.STICKY_BOT_LONG_PASS : 0)) {
                 b.passTo = mate.id;
                 b.passMs = 1500;
               }
@@ -1365,9 +1385,9 @@ export class Game {
     const off = h.r + b.r + 1;
     b.x = h.x + h.hx * off;
     b.y = h.y + h.hy * off;
-    const shot = power === undefined ? PHYS.KICK_POWER
-      : PHYS.KICK + (PHYS.STICKY_SHOT_MAX - PHYS.KICK) * Math.max(0, Math.min(1, power));
-    const force = this.power === 'HYPER' ? Math.max(PHYS.KICK_HYPER, shot) : shot;
+    const shot = (power === undefined ? PHYS.KICK_POWER
+      : PHYS.KICK + (PHYS.STICKY_SHOT_MAX - PHYS.KICK) * Math.max(0, Math.min(1, power))) * this.vs;
+    const force = this.power === 'HYPER' ? Math.max(PHYS.KICK_HYPER * this.vs, shot) : shot;
     b.vx = h.hx * force + h.vx * 0.4;
     b.vy = h.hy * force + h.vy * 0.4;
     b.ghost = PHYS.STICKY_RELEASE_GHOST;
@@ -1387,7 +1407,7 @@ export class Game {
       if (m === h || m.team !== h.team || m.frozenMs > 0) continue;
       const dx = m.x - b.x, dy = m.y - b.y;
       const d = Math.hypot(dx, dy);
-      if (d < PHYS.STICKY_PASS_MIN || d > PHYS.STICKY_PASS_MAX) continue;
+      if (d < PHYS.STICKY_PASS_MIN || d > PHYS.STICKY_PASS_MAX * this.ls) continue;
       let open = Infinity;
       for (const o of rivals) {
         // Distance from the rival to the pass line (segment ball -> receiver), and to the receiver.
@@ -1396,7 +1416,7 @@ export class Game {
       }
       if (open < PHYS.STICKY_OPEN) continue;
       const gain = myGoalDist - Math.hypot(goal.x - m.x, goal.y - m.y);
-      if (!pressed && gain < PHYS.STICKY_PASS_GAIN) continue; // without pressure only a clearly better spot
+      if (!pressed && gain < PHYS.STICKY_PASS_GAIN * this.ls) continue; // without pressure only a clearly better spot
       const score = gain + Math.min(open, 120) * 0.8 - d * 0.25 - (m.role === 'keeper' ? 120 : 0);
       if (score > bestScore) { bestScore = score; best = m; }
     }

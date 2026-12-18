@@ -77,8 +77,11 @@ export class Camera {
           tx = me.x;
           ty = me.y;
           if (ball) {
-            tx += (ball.x - me.x) * 0.3;
-            ty += (ball.y - me.y) * 0.3;
+            // Lean towards the ball, but never so far that my robot leaves the middle half of the screen.
+            const z = clampZ(zMax * this.manual);
+            const lx = 0.45 * sx / (2 * z), ly = 0.45 * sy / (2 * z);
+            tx += Math.max(-lx, Math.min(lx, (ball.x - me.x) * 0.3));
+            ty += Math.max(-ly, Math.min(ly, (ball.y - me.y) * 0.3));
           }
           tz = zMax;
         } else {
