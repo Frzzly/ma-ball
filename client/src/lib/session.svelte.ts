@@ -395,10 +395,22 @@ export class OnlineSession extends Session {
       for (const o of players) if (!o.isMe) pushOut(mine, o);
     }
 
+    // My robot is drawn up to date, the ball a little in the past: a ball I'm carrying or dribbling
+    // would trail behind. While it touches my robot (server view) it moves with my prediction lead.
+    const meS = s.players.get(this.myId);
+    const lead = mine && meS && this.predicting ? { x: this.pred.x - meS.x, y: this.pred.y - meS.y } : null;
+    if (lead) {
+      const m = Math.hypot(lead.x, lead.y);
+      if (m > 80) { lead.x *= 80 / m; lead.y *= 80 / m; }
+    }
     const balls: BallView[] = (last?.b ?? []).map((b, i) => {
       const n = last!.b.length;
       const pos = this.sample(snap => (snap.b.length === n ? snap.b[i] : undefined), rt) ?? b;
       const out = { x: pos.x, y: pos.y, r: b.r };
+      if (lead && meS && Math.hypot(b.x - meS.x, b.y - meS.y) < meS.r + b.r + 10) {
+        out.x = b.x + lead.x;
+        out.y = b.y + lead.y;
+      }
       // The server will kick it on contact; never draw the ball inside our own robot meanwhile.
       if (mine) pushOut(out, mine);
       return out;
